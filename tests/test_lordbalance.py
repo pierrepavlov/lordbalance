@@ -3,9 +3,22 @@
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from tests.fakeql import Base, Player, drain, frames, jobs, minqlx, plugin, start, timers, trigger
+from tests.fakeql import (
+    Base,
+    Player,
+    drain,
+    frames,
+    jobs,
+    minqlx,
+    plugin,
+    start,
+    timers,
+    trigger,
+)
 
 
 class Eligibility(unittest.TestCase):
@@ -52,6 +65,115 @@ class Eligibility(unittest.TestCase):
         trigger(21)
         self.assertNotIn(p.steam_id, m.restricted)
         self.assertFalse(any(a[0] in ("kick", "mute") for a in p.actions))
+
+
+class Recovery(unittest.TestCase):
+    def test_bad_qlstats_payloads_are_retried(self):
+        m, (p,) = start(spec=[1100])
+        del m.lookup
+        sid = p.steam_id
+        row = {"steamid": str(sid), "ca": {"elo": 1234, "games": 50}}
+        with patch.object(plugin.requests, "get", create=True) as get:
+            get.return_value.json.side_effect = [
+                {"players": {}},
+                {"players": [None]},
+                {"players": [row]},
+            ]
+            self.assertEqual(m.lookup_one(sid, "ca", "elo"), (1234, 50))
+            self.assertEqual(get.call_count, 3)
+            get.assert_called_with(
+                f"http://qlstats.net/elo/{sid}", timeout=plugin.REQUEST_TIMEOUT
+            )
+
+    def test_cache_error_is_logged_and_the_rating_still_reaches_the_caller(self):
+        m, (p,) = start(spec=[1100])
+        results = []
+        error = ConnectionError("Redis offline")
+        fail_cache = patch.object(m, "ab_store_ratings", side_effect=error)
+        with fail_cache, self.assertLogs(m.logger, level="ERROR") as logs:
+            m.fetch(p.steam_id, "ca", "elo", results.append)
+            drain()
+        self.assertEqual(results, [(1100, 100)])
+        self.assertIs(logs.records[0].exc_info[1], error)
+
+    def test_disconnect_during_announcement_does_not_skip_balancing(self):
+        m, _players = start([1000, 1100], [900])
+        m.run_in_frame = lambda what, fn, *args: fn(*args)
+        with patch.object(m, "pick_last", side_effect=minqlx.NonexistentPlayerError):
+            m.handle_round_countdown(1)
+        self.assertEqual(m.msgs, ["^6Next round^7: spec one player."])
+        drain()
+        self.assertEqual(len(m.teams()["red"]), 1)
+
+    def test_missing_score_during_announcement_is_rechecked_before_moving(self):
+        m, _players = start([1000], [900, 1100])
+        m.run_in_frame = lambda what, fn, *args: fn(*args)
+        m.game.red_score = None
+        with self.assertLogs(m.logger, level="WARNING"):
+            m.handle_round_countdown(1)
+        self.assertEqual(m.msgs, ["^6Next round^7: spec one player."])
+        m.game.red_score = 0
+        drain()
+        self.assertEqual(len(m.teams()["blue"]), 1)
+
+    def test_missing_game_during_map_change(self):
+        m, _players = start([1100], [900])
+        m.ab_balanced = plugin.line_up(m.players())
+        m.game = None
+        self.assertFalse(m.ab_enabled())
+        self.assertFalse(m.ab_wait_active())
+        self.assertIsNone(m.ab_trailing())
+
+    def test_match_log_keeps_player_without_stats(self):
+        m, (p,) = start([1000])
+        p.stats = None
+        record = m.ab_match_record({}, m.teams(), "ca", 1, 0, False)
+        (row,) = record["players"]
+        self.assertEqual(row["sid"], str(p.steam_id))
+        self.assertNotIn("score", row)
+
+
+class Commands(unittest.TestCase):
+    def test_rating_reply_distinguishes_zero_from_unavailable(self):
+        m, (p,) = start(spec=[1100])
+        m.db[plugin.RATING_KEY.format(p.steam_id, "ca")] = 1234
+        with patch.object(m, "lookup_one", side_effect=[(0, 0), None]):
+            m.reply_ratings(p.steam_id, "^3Test", "ca", ("elo", "elo_b"), m)
+            drain()
+        (message,) = m.msgs
+        self.assertEqual(
+            message,
+            "^3Test ^7CA | qlstats.net A: ^60 ^7(0 games) "
+            "^7| qlstats.net B: unavailable ^7| local: ^61234",
+        )
+
+    @patch.object(plugin, "EXCEPTIONS_ENCODING", "utf-8")
+    def test_exception_list_survives_reload_and_removal(self):
+        m, (p,) = start(spec=[1100])
+        with TemporaryDirectory() as folder:
+            m.cv["fs_homepath"] = folder
+            m.load_exceptions()
+            initial = m.exceptions.copy()
+            m.cmd_add_exception(p, ["!add_exception", str(p.steam_id), "Åke"], m)
+            m.exceptions.clear()
+            m.load_exceptions()
+            self.assertEqual(m.exceptions, initial | {p.steam_id})
+            m.cmd_del_exception(p, ["!del_exception", str(p.steam_id)], m)
+            m.load_exceptions()
+            self.assertEqual(m.exceptions, initial)
+
+    @patch.object(plugin, "EXCEPTIONS_ENCODING", "ascii")
+    def test_unencodable_name_does_not_add_an_exception(self):
+        m, (p,) = start(spec=[1100])
+        with TemporaryDirectory() as folder:
+            m.cv["fs_homepath"] = folder
+            m.load_exceptions()
+            initial = m.exceptions.copy()
+            m.cmd_add_exception(p, ["!add_exception", str(p.steam_id), "Åke"], m)
+            self.assertIn("Error adding exception", p.actions[-1][1])
+            self.assertEqual(m.exceptions, initial)
+            m.load_exceptions()
+            self.assertEqual(m.exceptions, initial)
 
 
 class Teams(unittest.TestCase):
@@ -285,7 +407,6 @@ class Swap(unittest.TestCase):
         m.ab_ratings.clear()
         waiting, release = threading.Event(), threading.Event()
         lookup = m.lookup
-        errors = []
 
         def slow(*args, **kwargs):
             waiting.set()
@@ -296,14 +417,9 @@ class Swap(unittest.TestCase):
         m.lookup = slow
         m.handle_round_countdown(2)
 
-        def run():
-            try:
-                jobs.popleft()()
-            except Exception as exc:  # noqa: BLE001 - report thread errors to unittest
-                errors.append(exc)
-
-        worker = threading.Thread(target=run)
-        worker.start()
+        pool = ThreadPoolExecutor(max_workers=1)
+        self.addCleanup(pool.shutdown)
+        worker = pool.submit(jobs.popleft())
         try:
             self.assertTrue(waiting.wait(2))
             if event == "roster":
@@ -320,16 +436,14 @@ class Swap(unittest.TestCase):
         finally:
             release.set()
         deadline = time.monotonic() + 1
-        while worker.is_alive() and not frames and time.monotonic() < deadline:
+        while not worker.done() and not frames and time.monotonic() < deadline:
             time.sleep(0.002)
         if event == "off":
             m.cmd_autobalance(None, ["!autobalance", "off"], m)
         if event == "timeout":
-            worker.join(3)
+            worker.result(timeout=3)
         drain()
-        worker.join(3)
-        self.assertFalse(worker.is_alive())
-        self.assertFalse(errors)
+        worker.result(timeout=3)
         return m, ps
 
     def test_valid_plan_swaps_once_and_clears_dirty_flag(self):

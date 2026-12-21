@@ -4,7 +4,7 @@ import logging
 import os
 import sys
 import time
-from collections import deque
+from collections import UserDict, deque
 from functools import wraps
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -40,11 +40,19 @@ def drain():
     for _ in range(50):
         if not (frames or jobs):
             return
-        (frames if frames else jobs).popleft()()
+        (frames or jobs).popleft()()
     raise AssertionError("unbounded tasks")
 
 
-class DB(dict):
+class NonexistentGameError(Exception):
+    """The map changed while a game property was being read."""
+
+
+class NonexistentPlayerError(Exception):
+    """The player left while a snapshot was being read."""
+
+
+class DB(UserDict):
     def has_permission(self, p, level):
         return p.admin
 
@@ -112,6 +120,8 @@ class Base:
 
 minqlx = ModuleType("minqlx")
 minqlx.Plugin = Base
+minqlx.NonexistentGameError = NonexistentGameError
+minqlx.NonexistentPlayerError = NonexistentPlayerError
 minqlx.delay = lambda t: defer(timers, t)
 minqlx.next_frame = defer(frames)
 minqlx.thread = defer(jobs)
@@ -174,7 +184,7 @@ def load(file):
     return m
 
 
-plugin = load(os.environ.get("LORDBALANCE", "lordbalance.py"))
+plugin = load(os.environ.get("LORDBALANCE", "mybalance.py"))
 
 
 def start(red=(), blue=(), spec=(), gt="ca", phase="in_progress"):

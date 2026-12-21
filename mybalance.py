@@ -157,6 +157,7 @@
 import collections
 import itertools
 import json
+import locale
 import os
 import random
 import threading
@@ -204,6 +205,7 @@ DEFAULT_LAST_ACTION = "spec"
 
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 EXCEPTIONS_FILE = "exceptions.txt"   # in fs_homepath, one "<steam_id> <name>" per line
+EXCEPTIONS_ENCODING = locale.getpreferredencoding(False)   # match existing files on this server
 KICKED_MAX = 15          # entries kept for !elokicked
 
 # Redis keys
@@ -222,6 +224,13 @@ MAX_ATTEMPTS = 3
 REQUEST_TIMEOUT = 10     # seconds; without one a lookup thread can hang forever
 CACHE_EXPIRE = 60 * 30   # seconds a fetched rating counts as fresh
 LOOKUP_ERRORS = (requests.RequestException, ValueError, TypeError, KeyError)   # no answer, or not a usable one
+
+# While reading a match, a player can leave, the map can change, or the
+# server can briefly return incomplete stats or a non-numeric score.
+MATCH_DATA_ERRORS = (
+    minqlx.NonexistentPlayerError, minqlx.NonexistentGameError,
+    AttributeError, KeyError, TypeError, ValueError,
+)
 
 # Gametypes
 AB_GAMETYPES = ("ca", "ctf", "dom", "ft", "tdm")   # auto-balance works in these
@@ -385,10 +394,9 @@ class mybalance(iouonegirlPlugin):
     worker hands every move of a player back to the main thread (next_frame,
     run_in_frame), where it is checked against the teams as they are by then.
 
-    The auto-balance parts (ab_*) are an extra on top of the game. When one of them
-    fails, the server carries on as it would without it, and most say so in the
-    server console (echo): that is why they catch Exception instead of letting a
-    hook stop halfway.
+    A player can disconnect or the map can change between a decision and its
+    execution. Handle missing game data locally and log unexpected failures at
+    worker and database boundaries so the game can continue.
     """
 
     def __init__(self):
@@ -573,7 +581,8 @@ class mybalance(iouonegirlPlugin):
         try:
             changed = self.ab_balanced is not None and line_up(self.playing().values()) != self.ab_balanced
             self.ab_dirty = object() if changed else None
-        except Exception:
+        except (minqlx.NonexistentPlayerError, KeyError) as exc:
+            self.logger.debug("Could not compare the starting teams: %s", exc)
             self.ab_dirty = None
         self.ab_moved_midmatch = set()
         if not self.ab_start_done:      # no start balance ran for this match: begin with a clean slate
@@ -601,21 +610,21 @@ class mybalance(iouonegirlPlugin):
         if red != blue:
             try:
                 last = self.pick_last(teams)
-            except Exception:
-                pass    # the line then says "one player"
+            except MATCH_DATA_ERRORS as exc:
+                self.logger.debug("Could not name the player before the round: %s", exc)
         name = last.name + "^7" if last else None
         acts = odd and self.odd_action() != "ignore"
         actions = []
         named = set()       # the players this line names; they get no second line when it happens
         if acts:
-            actions.append("{} {}".format(self.odd_action(), name or "one player"))
+            actions.append(f"{self.odd_action()} {name or 'one player'}")
             if last is not None:
                 named.add(last.steam_id)
         if moves:
             target = "blue" if red > blue else "red"
             alone = name and moves == 1 and not odd
-            who = name if alone else "{} player{}".format(moves, "" if moves == 1 else "s")
-            actions.append("move {} to {}".format(who, target))
+            who = name if alone else f"{moves} player{'' if moves == 1 else 's'}"
+            actions.append(f"move {who} to {target}")
             if alone and last is not None:
                 named.add(last.steam_id)
         swap = None     # with even numbers (now, or after the action above): is one swap coming?
@@ -630,14 +639,15 @@ class mybalance(iouonegirlPlugin):
                     skip = (last.steam_id,)
             if not self.prevent:
                 swap = self.ab_swap_plan(sim["red"], sim["blue"], skip)
-        except Exception:
-            pass    # the line then leaves the swap out
+        except MATCH_DATA_ERRORS as exc:
+            self.logger.debug("Could not predict a swap before the round: %s", exc)
         if swap:
-            actions.append("swap {}^7/{}^7".format(*(p.name for p in swap)))
+            r, b = swap
+            actions.append(f"swap {r.name}^7/{b.name}^7")
             named.update(p.steam_id for p in swap)
         if actions:
             self.ab_warned = (round_number, named)
-            self.msg("^6Next round^7: {}.".format(", ".join(actions)))
+            self.msg(f"^6Next round^7: {', '.join(actions)}.")
 
     def handle_round_start(self, round_number):
         self.ab_round = round_number
@@ -679,8 +689,8 @@ class mybalance(iouonegirlPlugin):
                 record = self.ab_match_record(data, teams, gt, red, blue, aborted)
                 # Turned into text here: the worker must not read a log that the next match is writing to.
                 self.ab_store_log(json.dumps(record))
-        except Exception as exc:
-            self.echo("match log failed: {}".format(exc))
+        except MATCH_DATA_ERRORS as exc:
+            self.logger.warning("Match log failed: %s", exc)
         finally:
             self.ab_start_done = False
             self.ab_balanced = None
@@ -777,8 +787,8 @@ class mybalance(iouonegirlPlugin):
             if (old in ("red", "blue")) != (new in ("red", "blue")):     # someone came or went (not a swap)
                 self.ab_dirty = object()
             self.ab_note_event(player, "switch", new, old)
-        except Exception as exc:
-            self.echo("tracking a team switch failed: {}".format(exc))
+        except (minqlx.NonexistentPlayerError, minqlx.NonexistentGameError, KeyError, RuntimeError) as exc:
+            self.logger.warning("Tracking a team switch failed: %s", exc)
 
     def ab_drop_suggestion(self, player=None, old=None, new=None):
         """The standard balance plugin keeps a "!teams" suggestion until both players have
@@ -797,8 +807,8 @@ class mybalance(iouonegirlPlugin):
             balance.suggested_pair = None
             balance.suggested_agree = [False, False]
             self.msg("^6!teams^7 suggestion cancelled (teams changed).")
-        except Exception as exc:
-            self.echo("could not drop the !teams suggestion: {}".format(exc))
+        except (minqlx.NonexistentPlayerError, AttributeError, TypeError) as exc:
+            self.logger.warning("Could not drop the !teams suggestion: %s", exc)
 
     # ---- Match start: building the teams ---------------------------------------
 
@@ -808,9 +818,10 @@ class mybalance(iouonegirlPlugin):
             try:
                 logged = self.db.llen(MATCH_LOG_KEY)
             except Exception:
+                self.logger.exception("Could not count stored matches")
                 logged = 0
-            channel.reply("^7Auto-balance is {}^7, ^6{}^7 matches logged. "
-                          "Usage: ^6!autobalance on^7|^6off^7|^6now".format(state, logged))
+            channel.reply(f"^7Auto-balance is {state}^7, ^6{logged}^7 matches logged. "
+                          "Usage: ^6!autobalance on^7|^6off^7|^6now")
             return
         arg = msg[1].lower()
         if arg in ("on", "off"):
@@ -819,7 +830,7 @@ class mybalance(iouonegirlPlugin):
                 self.ab_dirty = None
                 self.ab_recheck = None
             self.set_cvar("qlx_mybalance_autobalance", "1" if arg == "on" else "0")
-            channel.reply("^7Auto-balance has been turned ^6{}^7.".format(arg))
+            channel.reply(f"^7Auto-balance has been turned ^6{arg}^7.")
         elif arg == "now":
             if self.game.type_short not in AB_GAMETYPES:
                 channel.reply("^7Auto-balance does not support this game mode.")
@@ -1002,7 +1013,7 @@ class mybalance(iouonegirlPlugin):
         stayed = sum(1 for s in sids if s in prev["teams"])
         if stayed * 2 < len(sids):
             return "random", "fresh start, mostly new players"
-        score = "{}-{}".format(prev["red"], prev["blue"])
+        score = f"{prev['red']}-{prev['blue']}"
         margin = abs(prev["red"] - prev["blue"])
         if gt in ROUND_GAMETYPES:
             even = self.cvar_int("qlx_mybalance_even_margin")
@@ -1011,10 +1022,10 @@ class mybalance(iouonegirlPlugin):
             total = max(1, prev["red"] + prev["blue"])
             even, blowout = 0.2 * total, 0.33 * total
         if margin <= even:
-            return "keep", "last match was even, {}".format(score)
+            return "keep", f"last match was even, {score}"
         if margin >= blowout:
-            return "mix", "last match was one-sided, {}".format(score)
-        return "random", "last match {}".format(score)
+            return "mix", f"last match was one-sided, {score}"
+        return "random", f"last match {score}"
 
     def ab_choose_odd(self, steam_ids, gt):
         """Odd number, and nobody was seen joining a team (the plugin was loaded with the
@@ -1054,7 +1065,7 @@ class mybalance(iouonegirlPlugin):
             if before[sid] != team and actual.get(sid) == team:
                 self.ab_moved.add(sid)
                 info["moved"].append(str(sid))
-                live[sid].center_print("You were moved to the {} team".format(team))
+                live[sid].center_print(f"You were moved to the {team} team")
         if actual != planned:
             if actual.keys() - {odd} != planned.keys() and self.ab_locked():
                 # Someone joined or left between apply and this frame. Keep the
@@ -1066,7 +1077,7 @@ class mybalance(iouonegirlPlugin):
             self.msg("^1Balance incomplete^7: check teams.")
             return
         if not info.get("repeat"):      # one line per match start; later adjustments are silent
-            self.msg("^6Balanced^7: ^1{} ^7vs ^4{}".format(stats["avg_red"], stats["avg_blue"]))
+            self.msg(f"^6Balanced^7: ^1{stats['avg_red']} ^7vs ^4{stats['avg_blue']}")
 
     def ab_team_stats(self, team_of, gt):
         """Numbers describing a line-up. team_of: {steam_id: "red"|"blue"}."""
@@ -1081,8 +1092,10 @@ class mybalance(iouonegirlPlugin):
 
     def ab_locked(self):
         """Has the start balance built the teams, with the countdown still running? Then they are locked."""
-        return (self.ab_balanced is not None and bool(self.game)
-                and self.game.state == "countdown" and self.ab_enabled())
+        if self.ab_balanced is None:
+            return False
+        game = self.game
+        return game is not None and game.state == "countdown" and self.ab_enabled()
 
     def ab_roster_changed(self):
         """Someone joined or left a team. Once the start balance has built the teams,
@@ -1092,8 +1105,8 @@ class mybalance(iouonegirlPlugin):
                 return
             token = self.ab_recheck = object()
             minqlx.delay(RECHECK_DELAY)(self.ab_recheck_now)(token)     # a moment, so several changes become one
-        except Exception as exc:
-            self.echo("roster check failed: {}".format(exc))
+        except (minqlx.NonexistentGameError, KeyError) as exc:
+            self.logger.debug("Could not schedule a roster check: %s", exc)
 
     def ab_recheck_now(self, token):
         """The teams are locked for the countdown: if they are no longer as the start
@@ -1104,8 +1117,8 @@ class mybalance(iouonegirlPlugin):
             self.ab_recheck = None
             if line_up(self.playing().values()) != self.ab_balanced:
                 self.ab_start_balance(why="players changed")
-        except Exception as exc:
-            self.echo("roster check failed: {}".format(exc))
+        except (minqlx.NonexistentGameError, minqlx.NonexistentPlayerError, KeyError) as exc:
+            self.logger.debug("Could not recheck the teams: %s", exc)
 
     @minqlx.delay(5)
     def autoshuffle(self, job):
@@ -1143,7 +1156,7 @@ class mybalance(iouonegirlPlugin):
         if not diff or (abs(diff) == 1 and self.odd_action() == "ignore"):
             return
         delay = max(0, self.get_cvar("qlx_mybalance_uneven_time", int))
-        self.msg("^7Uneven teams. Checking again in ^6{}^7 seconds.".format(delay))
+        self.msg(f"^7Uneven teams. Checking again in ^6{delay}^7 seconds.")
         self.uneven_job = object()
         bigger = "red" if diff > 0 else "blue"
         if new == bigger and abs(diff) == 1 and self.odd_action() == "spec":
@@ -1167,7 +1180,7 @@ class mybalance(iouonegirlPlugin):
         player.position(x=pos[0], y=pos[1], z=pos[2])
         player.velocity(x=0, y=0, z=0)
         if ticks % 10 == 0:
-            player.center_print("^7Teams are uneven. ^6{}^7s until check.".format(ticks // 10))
+            player.center_print(f"^7Teams are uneven. ^6{ticks // 10}^7s until check.")
         minqlx.delay(0.1)(self.check_uneven)(job, ticks - 1, sid, pos)
 
     @minqlx.thread
@@ -1216,7 +1229,7 @@ class mybalance(iouonegirlPlugin):
                 if not last:
                     return
                 if last.steam_id in handled_ids:
-                    self.echo("{} was already handled, stopping this pass".format(last.name))
+                    self.echo(f"{last.name} was already handled, stopping this pass")
                     return
 
                 # An even difference: one player moves across. An odd one: a player is over.
@@ -1279,7 +1292,7 @@ class mybalance(iouonegirlPlugin):
             self.ab_moved.add(last.steam_id)    # preferably not moved again this match
             self.ab_moved_midmatch.add(last.steam_id)
             self.ab_note_event(last, "plugin_move", target)
-            outcome = "to {}".format(target)
+            outcome = f"to {target}"
         elif action == "spec":
             self.ab_note_event(last, "plugin_spec", source)
             outcome = "to spec"
@@ -1288,7 +1301,7 @@ class mybalance(iouonegirlPlugin):
             outcome = "slain"
         # A line in the chat only if the "Next round" line did not already name him.
         if not (self.ab_warned[0] == self.ab_round and last.steam_id in self.ab_warned[1]):
-            self.msg("^6Teams^7: {}^7 {}.".format(last.name, outcome))
+            self.msg(f"^6Teams^7: {last.name}^7 {outcome}.")
 
     def odd_action(self):
         """What happens to the odd player right now: "spec", "slay" or "ignore"."""
@@ -1315,8 +1328,8 @@ class mybalance(iouonegirlPlugin):
                 picked = self.ab_pick_player(teams)
                 if picked:
                     return picked
-            except Exception as exc:
-                self.echo("smart pick failed, using the classic rule: {}".format(exc))
+            except MATCH_DATA_ERRORS as exc:
+                self.logger.warning("Smart pick failed, using the classic rule: %s", exc)
 
         red, blue = teams["red"], teams["blue"]
         if len(red) == len(blue):
@@ -1393,11 +1406,14 @@ class mybalance(iouonegirlPlugin):
 
     def ab_trailing(self):
         """The team that is behind on score, or None when it is level."""
-        try:
-            red, blue = self.game.red_score, self.game.blue_score
-        except Exception:
+        game = self.game
+        if game is None:
             return None
-        if red == blue:
+        try:
+            red, blue = game.red_score, game.blue_score
+        except (minqlx.NonexistentGameError, TypeError, ValueError):
+            return None
+        if red is None or blue is None or red == blue:
             return None
         return "red" if red < blue else "blue"
 
@@ -1407,7 +1423,7 @@ class mybalance(iouonegirlPlugin):
             if self.last_action == "slay" and anti_rape:
                 channel.reply("^7The current action is ^6slay^7, but will ^6spec^7 since ^6anti_rape^7 is active.")
             else:
-                channel.reply("^7The current action when teams are uneven is: ^6{}^7.".format(self.last_action))
+                channel.reply(f"^7The current action when teams are uneven is: ^6{self.last_action}^7.")
             return
 
         action = msg[1].lower()
@@ -1418,7 +1434,7 @@ class mybalance(iouonegirlPlugin):
         if action == "slay" and anti_rape:
             channel.reply("^7Action has been set to ^6slay^7, but will ^6spec^7 because ^6anti_rape^7 is loaded.")
         else:
-            channel.reply("^7Action has been succesfully changed to: ^6{}^7.".format(action))
+            channel.reply(f"^7Action has been succesfully changed to: ^6{action}^7.")
 
     def cmd_prevent_last(self, player, msg, channel):
         self.prevent = True
@@ -1445,8 +1461,8 @@ class mybalance(iouonegirlPlugin):
                 return
             swap = self.ab_swap_plan(red, blue)
             self.run_in_frame("swap", self.apply_swap, epoch, window, change, red + blue, swap)
-        except Exception as exc:
-            self.echo("swap check failed: {}".format(exc))
+        except Exception:
+            self.logger.exception("Swap check failed")
 
     def ab_swap_plan(self, red, blue, skip=()):
         """The numbers are even, but did the comings and goings leave one team clearly
@@ -1510,7 +1526,7 @@ class mybalance(iouonegirlPlugin):
         def score(p):
             try:
                 return p.stats.score
-            except Exception:
+            except (minqlx.NonexistentPlayerError, AttributeError):
                 return 0
         pick = min(close, key=lambda o: (o.together, score(o.red) + score(o.blue), o.value))
         return pick.red, pick.blue
@@ -1536,7 +1552,7 @@ class mybalance(iouonegirlPlugin):
         self.ab_note_event(r, "plugin_swap", "blue", "red")
         self.ab_note_event(b, "plugin_swap", "red", "blue")
         if not (self.ab_warned[0] == self.ab_round and {r.steam_id, b.steam_id} <= self.ab_warned[1]):
-            self.msg("^6Teams^7: swap {}^7/{}^7.".format(r.name, b.name))
+            self.msg(f"^6Teams^7: swap {r.name}^7/{b.name}^7.")
         live[r.steam_id].center_print("You were moved to the blue team")
         live[b.steam_id].center_print("You were moved to the red team")
         return True
@@ -1572,14 +1588,14 @@ class mybalance(iouonegirlPlugin):
             red, blue = len(teams["red"]), len(teams["blue"])
             try:
                 limit = int(self.game.teamsize)
-            except Exception:
+            except (minqlx.NonexistentGameError, AttributeError, KeyError, TypeError, ValueError):
                 limit = 0
             if red != blue:                 # a spot is free: he takes it
                 target = "red" if red < blue else "blue"
                 if target == new or (limit and len(teams[target]) >= limit):
                     return
                 self.ab_place_joiner(player, target)
-                player.tell("^7You were placed on {}^7.".format(TEAM_LABEL[target]))
+                player.tell(f"^7You were placed on {TEAM_LABEL[target]}^7.")
                 return minqlx.RET_STOP_ALL
             if limit and red >= limit:      # full: the server says so itself
                 return
@@ -1594,14 +1610,15 @@ class mybalance(iouonegirlPlugin):
                 return minqlx.RET_STOP_ALL
             self.ab_pair_in(others[0], player, teams)
             return minqlx.RET_STOP_ALL
-        except Exception as exc:
-            self.echo("join placement failed: {}".format(exc))
+        except (minqlx.NonexistentPlayerError, minqlx.NonexistentGameError, KeyError, ValueError) as exc:
+            self.logger.warning("Join placement failed: %s", exc)
 
     def ab_wait_active(self):
         """Do the teams have to stay even right now? (locked for the start, or match running)"""
         if self.ab_locked():
             return True
-        return bool(self.game) and self.ab_enabled() and self.game_active and self.game.state == "in_progress"
+        game = self.game
+        return game is not None and self.ab_enabled() and self.game_active and game.state == "in_progress"
 
     def ab_wait_list(self):
         """The players who are waiting for a spot, first in line first, as two lists:
@@ -1675,10 +1692,10 @@ class mybalance(iouonegirlPlugin):
                 player = fresh.pop(0)
                 target = "red" if red < blue else "blue"
                 self.ab_place_joiner(player, target)
-                player.tell("^7A spot is free: you were placed on {}^7.".format(TEAM_LABEL[target]))
+                player.tell(f"^7A spot is free: you were placed on {TEAM_LABEL[target]}^7.")
             self.ab_wait_prompt(stale, "A spot is free: press join.")
-        except Exception as exc:
-            self.echo("filling a free spot failed: {}".format(exc))
+        except (minqlx.NonexistentPlayerError, minqlx.NonexistentGameError, KeyError, ValueError) as exc:
+            self.logger.warning("Filling a free spot failed: %s", exc)
 
     def ab_pair_in(self, first, second, teams):
         """The teams are even and two players want in: one goes to each team,
@@ -1697,7 +1714,7 @@ class mybalance(iouonegirlPlugin):
         to_red, to_blue = (first, second) if value(first, second) <= value(second, first) else (second, first)
         for player, target in ((to_red, "red"), (to_blue, "blue")):
             self.ab_place_joiner(player, target)
-            player.tell("^7You were placed on {}^7.".format(TEAM_LABEL[target]))
+            player.tell(f"^7You were placed on {TEAM_LABEL[target]}^7.")
 
     # ---- Ratings ---------------------------------------------------------------
 
@@ -1734,7 +1751,7 @@ class mybalance(iouonegirlPlugin):
         try:
             ratings = self.lookup(steam_ids, gt, api, timeout, skip_untracked=True)
         except LOOKUP_ERRORS as exc:
-            self.echo("rating lookup failed: {}".format(exc))
+            self.echo(f"rating lookup failed: {exc}")
             return False
 
         return self.ab_store_ratings(steam_ids, gt, api, ratings)
@@ -1763,19 +1780,19 @@ class mybalance(iouonegirlPlugin):
             missing = [sid for sid in steam_ids if not self.ab_has_fresh_rating(sid, gt)]
             if missing:
                 self.ab_fetch_ratings(missing, gt)
-        except Exception as exc:
-            self.echo("rating cache failed: {}".format(exc))
+        except Exception:
+            self.logger.exception("Could not cache player ratings")
 
     @staticmethod
     def lookup(ids, gt, api, timeout=REQUEST_TIMEOUT, skip_untracked=False, untracked_ids=None):
         """Ask qlstats: {steam_id: (rating, games)} for those it has a gt rating for.
         Raises if qlstats cannot be reached or the answer makes no sense."""
-        url = "http://qlstats.net/{}/{}".format(api, "+".join(map(str, ids)))
+        url = f"http://qlstats.net/{api}/{'+'.join(map(str, ids))}"
         response = requests.get(url, timeout=timeout)
         response.raise_for_status()
         data = response.json()
         if not isinstance(data, dict) or not isinstance(data.get("players"), list):
-            raise ValueError("Invalid qlstats response")
+            raise TypeError("Invalid qlstats response")
 
         untracked = {int(sid) for sid in data.get("untracked", [])}
         if untracked_ids is not None:
@@ -1783,7 +1800,7 @@ class mybalance(iouonegirlPlugin):
         ratings = {}
         for row in data["players"]:
             if not isinstance(row, dict):
-                raise ValueError("Invalid qlstats player")
+                raise TypeError("Invalid qlstats player")
             sid = int(row["steamid"])
             if gt in row and not (skip_untracked and sid in untracked):
                 stats = row[gt]
@@ -1797,7 +1814,7 @@ class mybalance(iouonegirlPlugin):
                 return self.lookup([sid], gt, api, untracked_ids=untracked_ids).get(sid, (0, 0))
             except LOOKUP_ERRORS as exc:
                 if attempt == MAX_ATTEMPTS - 1:
-                    self.echo("rating lookup failed: {}".format(exc))
+                    self.echo(f"rating lookup failed: {exc}")
         return None
 
     @minqlx.thread
@@ -1808,8 +1825,8 @@ class mybalance(iouonegirlPlugin):
             try:
                 ratings = {} if sid in untracked else {sid: result}
                 self.ab_store_ratings([sid], gt, api, ratings)
-            except Exception as exc:
-                self.echo("rating cache failed: {}".format(exc))
+            except Exception:
+                self.logger.exception("Could not cache the connecting player's rating")
         ready(result)
 
     def cmd_elo_type(self, player, msg, channel):
@@ -1837,7 +1854,7 @@ class mybalance(iouonegirlPlugin):
                     current = self.player(sid)
                     if current:
                         self.handle_player_connect(current, connected=True)
-            channel.reply("^7Switched to ^6{}^7 rankings.".format(choice.upper()))
+            channel.reply(f"^7Switched to ^6{choice.upper()}^7 rankings.")
 
     def cmd_setrating(self, player, msg, channel):
         if len(msg) != 3:
@@ -1860,7 +1877,7 @@ class mybalance(iouonegirlPlugin):
         if self.ELO_MIN <= rating <= self.max_elo(sid):
             self.clear_check(sid)
             self.kicked.pop(sid, None)
-        channel.reply("{}'s {} rating has been set to ^6{}^7.".format(name, gt.upper(), rating))
+        channel.reply(f"{name}'s {gt.upper()} rating has been set to ^6{rating}^7.")
         return minqlx.RET_STOP
 
     def cmd_remrating(self, player, msg, channel):
@@ -1877,7 +1894,7 @@ class mybalance(iouonegirlPlugin):
             self.ab_ratings.pop((sid, gt), None)
         self.ab_ratings_changed(sid)
         self.ab_cache_ratings([sid])
-        channel.reply("{}'s locally set {} rating has been deleted.".format(name, gt.upper()))
+        channel.reply(f"{name}'s locally set {gt.upper()} rating has been deleted.")
         return minqlx.RET_STOP
 
     def cmd_getrating(self, player, msg, channel):
@@ -1908,16 +1925,20 @@ class mybalance(iouonegirlPlugin):
         for api in apis:
             result = self.lookup_one(sid, gt, api)
             label = "B" if api == "elo_b" else "A"
-            value = "^6{} ^7({} games)".format(*result) if result else "unavailable"
-            parts.append("qlstats.net {}: {}".format(label, value))
+            if result is None:
+                value = "unavailable"
+            else:
+                rating, games = result
+                value = f"^6{rating} ^7({games} games)"
+            parts.append(f"qlstats.net {label}: {value}")
 
         key = RATING_KEY.format(sid, gt)
         if key in self.db:
-            parts.append("local: ^6{}".format(self.db[key]))
+            parts.append(f"local: ^6{self.db[key]}")
 
         @minqlx.next_frame
         def reply():
-            channel.reply("{} ^7{} | {}".format(name, gt.upper(), " ^7| ".join(parts)))
+            channel.reply(f"{name} ^7{gt.upper()} | {' ^7| '.join(parts)}")
 
         reply()
 
@@ -2007,10 +2028,10 @@ class mybalance(iouonegirlPlugin):
         if check["block"]:
             margin = self.get_cvar("qlx_elo_close_enough", int)
             if reason == "uninformative":
-                return "This server requires at least {} games.".format(self.GAMES_NEEDED)
+                return f"This server requires at least {self.GAMES_NEEDED} games."
             limit = self.ELO_MIN if reason == "low" else self.max_elo(sid)
             if abs(elo - limit) > margin:
-                return "^1Sorry, but your skill rating {} is too {}!".format(elo, reason)
+                return f"^1Sorry, but your skill rating {elo} is too {reason}!"
 
         # Not blocking, or close enough to the limit: he gets in as a spectator, for the normal kick.
         if sid in self.restricted:
@@ -2023,8 +2044,8 @@ class mybalance(iouonegirlPlugin):
             player.put("spectator")
         kick = self.get_cvar("qlx_elo_kick", bool)
         end = "An admin can use !nokick before the kick." if kick else "You may spectate."
-        issue = "not enough rated games" if reason == "uninformative" else "rating {} is too {}".format(elo, reason)
-        self.msg("^7{}: {}. {}".format(player.name, issue, end))
+        issue = "not enough rated games" if reason == "uninformative" else f"rating {elo} is too {reason}"
+        self.msg(f"^7{player.name}: {issue}. {end}")
         if kick:
             self.schedule_kick(sid, check, elo, reason)
 
@@ -2063,7 +2084,7 @@ class mybalance(iouonegirlPlugin):
         def kick():
             player = player_to_kick()
             if player:
-                player.kick("Glicko ({}) was too {} for this server.".format(elo, reason))
+                player.kick(f"Glicko ({elo}) was too {reason} for this server.")
 
         mute()
         kick()
@@ -2121,47 +2142,50 @@ class mybalance(iouonegirlPlugin):
         low, high = self.ELO_MIN, self.ELO_MAX
         if self.get_cvar("qlx_elo_block_connecters", bool):
             margin = self.get_cvar("qlx_elo_close_enough", int)
-            close_enough = " (and normal kick when ^6{}^7 from limit)".format(margin) if margin else ""
-            self.msg("^7Players will be blocked on connection outside limits: [^6{}^7-^6{}^7]{}.".format(
-                low, high, close_enough))
+            close_enough = f" (and normal kick when ^6{margin}^7 from limit)" if margin else ""
+            self.msg(f"^7Players will be blocked on connection outside limits: [^6{low}^7-^6{high}^7]{close_enough}.")
         elif self.get_cvar("qlx_elo_kick", bool):
-            self.msg("^7The server will kick players who fall outside [^6{}^7-^6{}^7].".format(low, high))
+            self.msg(f"^7The server will kick players who fall outside [^6{low}^7-^6{high}^7].")
         else:
-            self.msg("^7Players who don't have a skill rating between ^6{} ^7and ^6{} ^7are only "
-                     "allowed to spec.".format(low, high))
+            self.msg(f"^7Players who don't have a skill rating between ^6{low} ^7and ^6{high} ^7are only "
+                     "allowed to spec.")
 
     def release_eligible_players(self):
         """A relaxed limit also applies to players restricted to spectating indefinitely."""
         for sid in list(self.restricted):
             current, check = self.player(sid), self.checks.get(sid)
-            if not current or not check or check["gt"] != self.game.type_short:
-                self.clear_check(sid)
-            elif self.is_exempt(current) or not self.evaluate_elo_games(current, *check["rating"]):
+            if (
+                not current
+                or not check
+                or check["gt"] != self.game.type_short
+                or self.is_exempt(current)
+                or not self.evaluate_elo_games(current, *check["rating"])
+            ):
                 self.clear_check(sid)
 
     def cmd_min_elo(self, player, msg, channel):
         if len(msg) < 2:
-            channel.reply("^7The minimum skill rating required for this server is: ^6{}^7.".format(self.ELO_MIN))
+            channel.reply(f"^7The minimum skill rating required for this server is: ^6{self.ELO_MIN}^7.")
         elif len(msg) < 3:
             new_elo = parse_rating(msg[1])
             if new_elo is None:
                 return minqlx.RET_USAGE
             self.ELO_MIN = new_elo
             self.release_eligible_players()
-            channel.reply("^7The server minimum skill rating has been temporarily set to: ^6{}^7.".format(new_elo))
+            channel.reply(f"^7The server minimum skill rating has been temporarily set to: ^6{new_elo}^7.")
         else:
             return minqlx.RET_USAGE
 
     def cmd_max_elo(self, player, msg, channel):
         if len(msg) < 2:
-            channel.reply("^7The maximum skill rating set for this server is: ^6{}^7.".format(self.ELO_MAX))
+            channel.reply(f"^7The maximum skill rating set for this server is: ^6{self.ELO_MAX}^7.")
         elif len(msg) < 3:
             new_elo = parse_rating(msg[1])
             if new_elo is None:
                 return minqlx.RET_USAGE
             self.ELO_MAX = new_elo
             self.release_eligible_players()
-            channel.reply("^7The server maximum skill ratings has been temporarily set to: ^6{}^7.".format(new_elo))
+            channel.reply(f"^7The server maximum skill ratings has been temporarily set to: ^6{new_elo}^7.")
         else:
             return minqlx.RET_USAGE
 
@@ -2183,7 +2207,7 @@ class mybalance(iouonegirlPlugin):
         if not entries:
             reply("No players kicked since plugin (re)start.")
         for n, (sid, (name, elo)) in enumerate(entries):
-            reply("^7{}: ^6{}^7 - ^6{}^7 - ^6{}".format(n, sid, elo, name))
+            reply(f"^7{n}: ^6{sid}^7 - ^6{elo}^7 - ^6{name}")
             time.sleep(0.2)
 
     def cmd_rem_kicked(self, player, msg, channel):
@@ -2196,7 +2220,7 @@ class mybalance(iouonegirlPlugin):
             return minqlx.RET_USAGE
         name, elo = self.kicked.pop(sid)
         self.clear_check(sid)
-        channel.reply("^7Removed ^6{}^7 (glicko {}) from the list.".format(name, elo))
+        channel.reply(f"^7Removed ^6{name}^7 (glicko {elo}) from the list.")
 
     def cmd_nokick(self, player, msg, channel):
         query = " ".join(msg[1:]).lower()
@@ -2210,7 +2234,7 @@ class mybalance(iouonegirlPlugin):
             name = self.restricted[sid]
             self.clear_check(sid)
             self.kicked.pop(sid, None)
-            channel.reply("^7An admin has prevented {} from being kicked.".format(name))
+            channel.reply(f"^7An admin has prevented {name} from being kicked.")
         return minqlx.RET_STOP_ALL
 
     def cmd_add_exception(self, player, msg, channel):
@@ -2229,20 +2253,19 @@ class mybalance(iouonegirlPlugin):
             return minqlx.RET_STOP_ALL
         path = os.path.join(self.get_cvar("fs_homepath"), EXCEPTIONS_FILE)
         try:
-            with open(path, "a+") as file:
+            with open(path, "a+", encoding=EXCEPTIONS_ENCODING) as file:
                 file.seek(0)
                 data = file.read()
-                if data and not data.endswith("\n"):
-                    file.write("\n")
-                file.write("{} {}\n".format(sid, name))
-        except OSError as exc:
-            player.tell("^1Error adding exception: ^7{}".format(exc))
+                separator = "\n" if data and not data.endswith("\n") else ""
+                file.write(f"{separator}{sid} {name}\n")
+        except (OSError, UnicodeError) as exc:
+            player.tell(f"^1Error adding exception: ^7{exc}")
             return minqlx.RET_STOP_ALL
 
         self.exceptions.add(sid)
         self.clear_check(sid)
         self.kicked.pop(sid, None)
-        player.tell("^7Added ^6{} ^7to the exception list.".format(name))
+        player.tell(f"^7Added ^6{name} ^7to the exception list.")
         return minqlx.RET_STOP_ALL
 
     def cmd_load_exceptions(self, player, msg, channel):
@@ -2255,9 +2278,9 @@ class mybalance(iouonegirlPlugin):
         exceptions = set()
         try:
             if not os.path.exists(path):
-                with open(path, "x") as file:
-                    file.write("# STEAMID NAME\n{} (owner)\n".format(self.get_cvar("qlx_owner")))
-            with open(path) as file:
+                with open(path, "x", encoding=EXCEPTIONS_ENCODING) as file:
+                    file.write(f"# STEAMID NAME\n{self.get_cvar('qlx_owner')} (owner)\n")
+            with open(path, encoding=EXCEPTIONS_ENCODING) as file:
                 for line in file:
                     parts = line.split(maxsplit=1)
                     if not parts or not parts[0].isdigit():
@@ -2266,16 +2289,16 @@ class mybalance(iouonegirlPlugin):
                     exceptions.add(sid)
                     if player:
                         name = parts[1].strip() if len(parts) > 1 else ""
-                        player.tell("^7{} ({})".format(sid, names.get(sid, name)))
-        except OSError as exc:
-            minqlx.CHAT_CHANNEL.reply("^1Error reading exceptions: ^7{}".format(exc))
+                        player.tell(f"^7{sid} ({names.get(sid, name)})")
+        except (OSError, UnicodeError) as exc:
+            minqlx.CHAT_CHANNEL.reply(f"^1Error reading exceptions: ^7{exc}")
             return
 
         self.exceptions = exceptions
         for sid in exceptions.intersection(self.checks):
             self.clear_check(sid)
         if player:
-            player.tell("^6Open your console to see {} exceptions.".format(len(exceptions)))
+            player.tell(f"^6Open your console to see {len(exceptions)} exceptions.")
 
     def cmd_del_exception(self, player, msg, channel):
         if len(msg) != 2:
@@ -2285,19 +2308,19 @@ class mybalance(iouonegirlPlugin):
             return minqlx.RET_STOP_ALL
         path = os.path.join(self.get_cvar("fs_homepath"), EXCEPTIONS_FILE)
         try:
-            with open(path, "r+") as file:
+            with open(path, "r+", encoding=EXCEPTIONS_ENCODING) as file:
                 lines = file.readlines()
                 keep = [line for line in lines if line.split()[:1] != [str(sid)]]
                 if len(keep) == len(lines):
-                    player.tell("^7{} was not in the exception list.".format(name))
+                    player.tell(f"^7{name} was not in the exception list.")
                     return minqlx.RET_STOP_ALL
                 file.seek(0)
                 file.writelines(keep)
                 file.truncate()
             self.exceptions.discard(sid)
-            player.tell("^7Removed {} from the exception list.".format(name))
-        except OSError as exc:
-            player.tell("^1Error removing exception: ^7{}".format(exc))
+            player.tell(f"^7Removed {name} from the exception list.")
+        except (OSError, UnicodeError) as exc:
+            player.tell(f"^1Error removing exception: ^7{exc}")
         return minqlx.RET_STOP_ALL
 
     # ---- Warmup reminders ------------------------------------------------------
@@ -2305,8 +2328,9 @@ class mybalance(iouonegirlPlugin):
     def cmd_warmup_reminders(self, player, msg, channel):
         if len(msg) < 2:
             if self.warmup_reminders:
-                channel.reply("^7Warmup reminders will be displayed after {}s at {}s intervals.".format(
-                    self.get_cvar("qlx_mybalance_warmup_seconds"), self.get_cvar("qlx_mybalance_warmup_interval")))
+                seconds = self.get_cvar("qlx_mybalance_warmup_seconds")
+                interval = self.get_cvar("qlx_mybalance_warmup_interval")
+                channel.reply(f"^7Warmup reminders will be displayed after {seconds}s at {interval}s intervals.")
             else:
                 channel.reply("^7Warmup reminders have currently been turned ^6off^7.")
             return
@@ -2319,7 +2343,7 @@ class mybalance(iouonegirlPlugin):
         elif choice == "off":
             self.warmup_reminders = False
             self.warmup_job = None
-        channel.reply("^7Warmup reminders have been turned ^6{}^7.".format(choice))
+        channel.reply(f"^7Warmup reminders have been turned ^6{choice}^7.")
 
     def start_reminders(self):
         self.warmup_job = object()
@@ -2373,9 +2397,10 @@ class mybalance(iouonegirlPlugin):
             self.ab_log["events"].append({
                 "t": int(time.time() - self.ab_log["t0"]), "round": self.ab_round, "type": kind,
                 "sid": str(player.steam_id), "team": team, "from": old,
-                "score": "{}-{}".format(self.game.red_score, self.game.blue_score)})
-        except Exception as exc:
-            self.echo("match log event failed: {}".format(exc))
+                "score": f"{self.game.red_score}-{self.game.blue_score}"})
+        except (minqlx.NonexistentGameError, minqlx.NonexistentPlayerError,
+                AttributeError, TypeError, ValueError) as exc:
+            self.logger.warning("Match log event failed: %s", exc)
 
     def ab_note_round(self, data):
         """Add the round that just ended to the match log: who won it, and the teams."""
@@ -2384,8 +2409,8 @@ class mybalance(iouonegirlPlugin):
             self.ab_log["rounds"].append({
                 "round": data.get("ROUND"), "won": str(data.get("TEAM_WON", "")).lower(),
                 "red": [str(p.steam_id) for p in teams["red"]], "blue": [str(p.steam_id) for p in teams["blue"]]})
-        except Exception as exc:
-            self.echo("match log round failed: {}".format(exc))
+        except (minqlx.NonexistentPlayerError, AttributeError, KeyError) as exc:
+            self.logger.warning("Match log round failed: %s", exc)
 
     def ab_match_record(self, data, teams, gt, red, blue, aborted):
         """The entry of the finished match for the match log."""
@@ -2398,8 +2423,8 @@ class mybalance(iouonegirlPlugin):
                     st = p.stats
                     row.update(score=st.score, kills=st.kills, deaths=st.deaths,
                                dmg_dealt=st.damage_dealt, dmg_taken=st.damage_taken)
-                except Exception:
-                    pass    # no stats for him: the row goes in without them
+                except (minqlx.NonexistentPlayerError, AttributeError) as exc:
+                    self.logger.debug("No match stats for player %s: %s", row["sid"], exc)
                 players.append(row)
         seen = {row["sid"] for row in players}
         for rnd in self.ab_log["rounds"]:
@@ -2422,17 +2447,18 @@ class mybalance(iouonegirlPlugin):
         try:
             self.db.rpush(MATCH_LOG_KEY, entry)
             self.db.ltrim(MATCH_LOG_KEY, -MATCH_LOG_MAX, -1)
-        except Exception as exc:
-            self.echo("could not store the match log: {}".format(exc))
+        except Exception:
+            self.logger.exception("Could not store the match log")
 
     # ---- Small helpers ---------------------------------------------------------
 
     def ab_enabled(self):
         """Is auto-balance on, and is this a gametype it works in?"""
         try:
-            return (bool(self.get_cvar("qlx_mybalance_autobalance", int))
-                    and self.game.type_short in AB_GAMETYPES)
-        except Exception:
+            game = self.game
+            return (game is not None and bool(self.get_cvar("qlx_mybalance_autobalance", int))
+                    and game.type_short in AB_GAMETYPES)
+        except (minqlx.NonexistentGameError, KeyError, TypeError, ValueError):
             return False
 
     def cvar_int(self, name):
@@ -2444,7 +2470,7 @@ class mybalance(iouonegirlPlugin):
 
     def echo(self, text):
         """A line in the server console, for what does not belong in the chat."""
-        minqlx.console_command("echo mybalance: {}".format(text))
+        minqlx.console_command(f"echo mybalance: {text}")
 
     def playing(self):
         """The players on the two teams right now: {steam_id: player}. A minqlx Player is
@@ -2465,15 +2491,15 @@ class mybalance(iouonegirlPlugin):
                 return
             try:
                 result.append(action(*args))
-            except Exception as exc:
-                self.echo("{} failed: {}".format(what, exc))
+            except Exception:
+                self.logger.exception("%s failed", what)
             finally:
                 done.set()
 
         run()
         if not done.wait(FRAME_TIMEOUT):
             done.set()
-            self.echo("{} timed out".format(what))
+            self.echo(f"{what} timed out")
             return None
         return result[0] if result else None
 
