@@ -6,6 +6,7 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace as Obj
 from unittest.mock import patch
 
 from tests.fakeql import (
@@ -20,6 +21,18 @@ from tests.fakeql import (
     timers,
     trigger,
 )
+
+
+def game_end(red, blue):
+    """The data of a game_end event, as minqlx passes it on."""
+    return {
+        "TSCORE0": red,
+        "TSCORE1": blue,
+        "GAME_TYPE": "CA",
+        "ABORTED": False,
+        "MAP": "test",
+        "GAME_LENGTH": 600,
+    }
 
 
 class Eligibility(unittest.TestCase):
@@ -55,8 +68,38 @@ class Eligibility(unittest.TestCase):
         m.handle_player_connect(p)
         drain()
         self.assertIn(p.steam_id, m.restricted)
+        self.assertIn(p.steam_id, m.kicked)
         m.cmd_max_elo(None, ["!elomax", "1700"], m)
         self.assertIsNone(m.evaluate_elo_games(p, 1650, 100))
+        self.assertNotIn(p.steam_id, m.restricted)
+        self.assertNotIn(p.steam_id, m.kicked)
+
+    def test_local_rating_counts_with_few_games(self):
+        m, (p,) = start(spec=[1100])
+        m.db[plugin.RATING_KEY.format(p.steam_id, "ca")] = 1700
+        self.assertEqual(m.evaluate_elo_games(p, 1100, 3), ("high", 1700))
+
+    def test_too_few_games_is_the_kick_reason(self):
+        m, (p,) = start(spec=[1100])
+        m.cv["qlx_mybalance_exclude"] = "1"
+        m.lookup = lambda ids, *a, **kw: {p.steam_id: (1100, 3)}
+        m.handle_player_connect(p)
+        drain()
+        trigger(4)
+        trigger(21)
+        self.assertEqual(p.actions[-1], ("kick", "Not enough rated games for this server."))
+
+    def test_new_gametype_repeats_the_rating_check(self):
+        m, (p,) = start(spec=[1750], phase="warmup")
+        m.cv["qlx_elo_kick"] = "0"
+        m.lookup = lambda ids, gt, *a, **kw: {p.steam_id: (1750 if gt == "ca" else 1200, 100)}
+        m.handle_player_connect(p)
+        drain()
+        self.assertIn(p.steam_id, m.restricted)
+        m.game.type_short = "ctf"
+        m.handle_new_game()
+        trigger(3)
+        drain()
         self.assertNotIn(p.steam_id, m.restricted)
 
     def test_spectator_only_checked_before_join(self):
@@ -111,33 +154,20 @@ class Recovery(unittest.TestCase):
             self.fail("The log entry is missing the exception")
         self.assertIs(exc_info[1], error)
 
-    def test_disconnect_during_announcement_does_not_skip_balancing(self):
-        m, _players = start([1000, 1100], [900])
-        m.run_in_frame = lambda what, fn, *args: fn(*args)
-        with patch.object(m, "pick_last", side_effect=minqlx.NonexistentPlayerError):
-            m.handle_round_countdown(1)
-        self.assertEqual(m.msgs, ["^6Next round^7: spec one player."])
-        drain()
-        self.assertEqual(len(m.teams()["red"]), 1)
-
-    def test_missing_score_during_announcement_is_rechecked_before_moving(self):
-        m, _players = start([1000], [900, 1100])
-        m.run_in_frame = lambda what, fn, *args: fn(*args)
-        m.game.red_score = None
-        with self.assertLogs(m.logger, level="WARNING"):
-            m.handle_round_countdown(1)
-        self.assertEqual(m.msgs, ["^6Next round^7: spec one player."])
-        m.game.red_score = 0
-        drain()
-        self.assertEqual(len(m.teams()["blue"]), 1)
-
     def test_missing_game_during_map_change(self):
         m, _players = start([1100], [900])
-        m.ab_balanced = plugin.line_up(m.players())
         m.game = None
         self.assertFalse(m.ab_enabled())
-        self.assertFalse(m.ab_wait_active())
-        self.assertIsNone(m.ab_trailing())
+
+    def test_worker_output_goes_through_the_main_thread(self):
+        m, (_, joiner, _) = start([1000, 1100], [1000])
+        with patch.object(minqlx, "console_command") as console:
+            m.echo("hello")
+            console.assert_not_called()
+            drain()
+        console.assert_called_once_with("echo mybalance: hello")
+        m.apply_team_action(m.ab_epoch, m.teams(), joiner, "spec", "spectator")
+        self.assertEqual(m.msgs, [f"^6Teams^7: {joiner.name}^7 to spec."])
 
     def test_match_log_keeps_player_without_stats(self):
         m, (p,) = start([1000])
@@ -149,33 +179,6 @@ class Recovery(unittest.TestCase):
 
 
 class MatchHistory(unittest.TestCase):
-    def test_fallback_scores_are_numeric_when_choosing_the_next_teams(self):
-        for gt, red, blue, mode in (
-            ("ca", 10, 7, "keep"),
-            ("ca", 10, 6, "random"),
-            ("ca", 10, 5, "mix"),
-            ("ctf", 6, 4, "keep"),
-            ("tdm", 75, 25, "mix"),
-        ):
-            with self.subTest(gt=gt, red=red, blue=blue):
-                m, players = start([1000], [1000], gt=gt)
-                m.cv["qlx_mybalance_log"] = "0"
-                m.game.red_score, m.game.blue_score = str(red), str(blue)
-                m.handle_game_end({"TSCORE0": None, "TSCORE1": "invalid"})
-                sids = [p.steam_id for p in players]
-                self.assertEqual(m.ab_start_mode(sids, gt)[0], mode)
-
-    def test_missing_scores_do_not_replace_the_last_valid_result(self):
-        m, _players = start([1000], [1000])
-        m.cv["qlx_mybalance_log"] = "0"
-        m.ab_match_ended({"TSCORE0": "10", "TSCORE1": "7"})
-        previous = m.ab_prev_match
-        self.assertIsNotNone(previous)
-        m.game.red_score = None
-        with self.assertLogs(m.logger, level="WARNING"):
-            m.ab_match_ended({})
-        self.assertIs(m.ab_prev_match, previous)
-
     def test_match_log_keeps_the_balance_and_players_who_left_after_a_round(self):
         m, players = start([1600, 1400], [1000, 900], phase="countdown")
         entries = []
@@ -189,7 +192,7 @@ class MatchHistory(unittest.TestCase):
         leaver = players[0]
         m.handle_player_disconnect(leaver, "quit")
         del m.people[leaver.steam_id]
-        m.handle_game_end({"TSCORE0": "10", "TSCORE1": "8"})
+        m.handle_game_end(game_end(10, 8))
 
         (entry,) = entries
         record = json.loads(entry)
@@ -201,6 +204,19 @@ class MatchHistory(unittest.TestCase):
         self.assertIn(str(leaver.steam_id), record["rounds"][0][leaver.team])
         self.assertEqual(record["events"][0]["type"], "disconnect")
         self.assertEqual(record["ratings"][str(leaver.steam_id)]["rating"], 1600)
+
+    def test_match_log_names_the_odd_player_by_steam_id_text(self):
+        m, (_, low, _) = start([1200, 1000], [1100], phase="countdown")
+        m.handle_game_countdown()
+        drain()
+        self.assertEqual(low.team, "spectator")
+        self.assertEqual(m.ab_log["start"]["odd_sid"], str(low.steam_id))
+
+    def test_new_match_forgets_the_last_round_announcement(self):
+        m, (p, _) = start([1000], [1000])
+        m.ab_warned = (5, {p.steam_id})
+        m.ab_new_match()
+        self.assertEqual(m.ab_warned, (0, set()))
 
 
 class Commands(unittest.TestCase):
@@ -245,34 +261,52 @@ class Commands(unittest.TestCase):
             m.load_exceptions()
             self.assertEqual(m.exceptions, initial)
 
+    def test_setrating_replaces_the_balance_plugin_command(self):
+        m, (p,) = start(spec=[1100])
+        balance = Obj(
+            ratings={p.steam_id: {"ca": {"elo": 1100, "games": 100, "local": False}}},
+            ratings_lock=threading.RLock(),
+        )
+        Base._loaded_plugins["balance"] = balance
+        result = m.cmd_setrating(None, ["!setrating", str(p.steam_id)], m)
+        self.assertEqual(result, minqlx.RET_STOP_ALL)
+        self.assertIn("Usage", m.msgs[-1])
+        m.cmd_setrating(None, ["!setrating", str(p.steam_id), "1400"], m)
+        self.assertEqual(balance.ratings, {p.steam_id: {}})
+
+    def test_autobalance_on_keeps_a_pending_start_balance(self):
+        m, _ps = start([1000], [1000], phase="countdown")
+        m.handle_game_countdown()
+        job = m.ab_job
+        m.cmd_autobalance(None, ["!autobalance", "on"], m)
+        self.assertIs(m.ab_job, job)
+
+    def test_shuffle_vote_is_only_denied_for_the_old_autoshuffle(self):
+        m, _ps = start([1000], [1000], phase="warmup")
+        m.cv["qlx_mybalance_autoshuffle"] = "1"
+        self.assertIsNone(m.handle_vote_called(None, "shuffle", ""))
+        m.cv["qlx_mybalance_autobalance"] = "0"
+        self.assertEqual(m.handle_vote_called(None, "shuffle", ""), minqlx.RET_STOP_ALL)
+
 
 class UnevenCountdown(unittest.TestCase):
-    def test_missing_position_keeps_the_balance_timer(self):
-        for gt in ("ctf", "tdm"):
-            with self.subTest(gt=gt):
-                m, (_, joiner, _) = start([1000, 1100], [1000], gt=gt)
-                m.cv["qlx_mybalance_uneven_time"] = "2"
-                m.run_in_frame = lambda what, fn, *args: fn(*args)
-                with patch.object(joiner, "position", return_value=None) as position:
-                    m.handle_team_switch(joiner, "spectator", "red")
-                    drain()
-                    position.assert_called_once_with()
-                    self.assertEqual(joiner.team, "red")
-                    trigger(2)
-                    drain()
-                self.assertEqual(joiner.team, "spectator")
-                self.assertIsNone(m.uneven_job)
-
-    def test_team_change_cancels_the_timer_even_without_a_position(self):
-        m, (_, joiner, _) = start([1000, 1100], [1000], gt="tdm")
-        m.cv["qlx_mybalance_uneven_time"] = "2"
-        with patch.object(joiner, "position", return_value=None):
-            m.start_uneven_check(joiner, "red")
-        joiner.team = "spectator"
-        m.handle_team_switch(joiner, "red", "spectator")
-        trigger(2)
-        self.assertFalse(jobs)
+    def test_team_change_that_evens_the_teams_cancels_the_check(self):
+        m, (_, joiner, _, other) = start([1000, 1100], [1000], [1000], gt="tdm")
+        m.start_uneven_check(joiner, "red")
+        other.team = "blue"
+        m.handle_team_switch(other, "spectator", "blue")
+        trigger(0.1)
+        self.assertFalse(timers)
         self.assertIsNone(m.uneven_job)
+
+    def test_hold_ends_once_the_player_is_on_another_team(self):
+        m, (_, joiner, _) = start([1000, 1100], [1000], gt="ctf")
+        with patch.object(joiner, "position", return_value=(12, -3, 0)) as position:
+            m.start_uneven_check(joiner, "red")
+            joiner.put("blue")  # his team_switch comes later
+            trigger(0.1)
+        self.assertEqual(position.call_count, 2)
+        self.assertFalse(timers)
 
     def test_valid_position_is_held_until_the_timer_expires(self):
         m, (_, joiner, _) = start([1000, 1100], [1000], gt="ctf")
@@ -371,7 +405,7 @@ class Teams(unittest.TestCase):
         m, (p, _q) = start([1000], [1000])
         m.handle_team_switch(p, "spectator", "red")
         self.assertIn(p.steam_id, m.ab_newcomers)
-        m.handle_game_end({"TSCORE0": 10, "TSCORE1": 9})
+        m.handle_game_end(game_end(10, 9))
         m.handle_game_start({})
         self.assertFalse(m.ab_newcomers)
 
@@ -395,6 +429,18 @@ class Teams(unittest.TestCase):
         m.handle_game_countdown()
         drain()
         self.assertNotEqual(p.team, q.team)
+
+    def test_warmup_balance_overtaken_by_the_countdown_is_not_too_slow(self):
+        m, _ps = start([1000, 1100], [900, 1000], phase="warmup")
+        m.cv["qlx_mybalance_autobalance"] = "0"
+        m.cmd_autobalance(None, ["!autobalance", "now"], m)
+        frames.popleft()()  # ab_begin, still in warmup
+        m.game.state = "countdown"
+        m.handle_game_countdown()
+        drain()
+        m.game.state = "in_progress"
+        m.handle_game_start({})
+        self.assertFalse(m.msgs)
 
     def test_second_joiner_uses_already_fetched_rating(self):
         m, (_r, _b, first, second) = start([1200], [1000], [1100, 1500])
@@ -435,6 +481,22 @@ class Teams(unittest.TestCase):
         drain()
         self.assertEqual((waiting.team, new.team), ("red", "spectator"))
 
+    def test_no_waiting_player_is_placed_while_a_pass_runs(self):
+        m, (_r1, _r2, _b, waiting) = start([1000, 1000], [1000], [1000])
+        m.ab_wait_add(waiting)
+        with m.balance_lock:
+            m.ab_fill_spots()
+        self.assertEqual(waiting.team, "spectator")
+        m.ab_fill_spots()
+        self.assertEqual(waiting.team, "blue")
+
+    def test_stale_waiting_player_who_presses_join_is_not_told_to_press_join(self):
+        m, (_r1, _r2, _b, waiting) = start([1000, 1000], [1000], [1000])
+        m.ab_waiting = [(waiting.steam_id, time.time() - 600)]  # asked before the join window
+        m.handle_team_switch_attempt(waiting, "spectator", "any")
+        self.assertEqual(waiting.team, "blue")
+        self.assertFalse([a for a in waiting.actions if "press join" in a[-1]])
+
     def test_countdown_recheck_cannot_move_players_after_unload(self):
         m, ps = start([1300, 1400], [950], phase="countdown")
         m.ab_balanced = {ps[0].steam_id: "red", ps[2].steam_id: "blue"}
@@ -464,21 +526,37 @@ class Teams(unittest.TestCase):
         m, _ps = start([900, 900], [900])
         m.ab_round = 4
         m.cmd_prevent_last(None, ["!prevent"], m)
-        m.handle_round_end({"ROUND": 4})
+        m.handle_round_end({"ROUND": 4, "TEAM_WON": "RED"})
         m.handle_round_countdown(5)
         self.assertEqual(m.odd_action(), "ignore")
         m.handle_round_start(5)
         self.assertEqual(m.odd_action(), "ignore")
-        m.handle_round_end({"ROUND": 5})
+        m.handle_round_end({"ROUND": 5, "TEAM_WON": "BLUE"})
         self.assertEqual(m.odd_action(), "spec")
 
+    def test_prevent_is_refused_without_rounds(self):
+        for gt in ("ctf", "tdm"):
+            with self.subTest(gt=gt):
+                m, _ps = start([950, 950], [900], gt=gt)
+                m.cmd_prevent_last(None, ["!prevent"], m)
+                self.assertFalse(m.prevent)
+                self.assertIn("does not work in CTF and TDM", m.msgs[-1])
+
     def test_prevent_cannot_leak_into_next_match(self):
-        m, _ps = start([950, 950], [900], gt="ctf")
+        m, _ps = start([950, 950], [900])
         m.cmd_prevent_last(None, ["!prevent"], m)
-        m.handle_game_end({"TSCORE0": 1, "TSCORE1": 0})
-        m.handle_map("test2", "ctf")
+        m.handle_game_end(game_end(1, 0))
+        m.handle_map("test2", "ca")
         m.handle_game_start({})
         self.assertEqual(m.odd_action(), "spec")
+
+    def test_late_round_end_does_not_stop_the_next_countdown_pass(self):
+        m, _ps = start([1000, 1100], [1000])
+        m.run_in_frame = lambda what, fn, *args: fn(*args)
+        m.handle_round_countdown(3)
+        m.handle_round_end({"ROUND": 2, "TEAM_WON": "RED"})
+        drain()
+        self.assertEqual(len(m.teams()["red"]), 1)
 
     def test_slay_once_per_round(self):
         m, _ps = start([1300, 1400], [900])
@@ -504,6 +582,7 @@ class Teams(unittest.TestCase):
         trigger(1)
         self.assertIn("ready", m.msgs[0])
         m.msgs.clear()
+        m.game.state = "in_progress"
         m.handle_game_start({})
         trigger(60)
         self.assertFalse(m.msgs)
@@ -544,7 +623,7 @@ class Swap(unittest.TestCase):
             if event == "late":
                 m.handle_round_start(2)
                 if jobs:
-                    jobs.popleft()()  # run the direct pass while ratings are pending
+                    jobs.popleft()()  # run the round-start pass while ratings are pending
         finally:
             release.set()
         deadline = time.monotonic() + 1
@@ -594,6 +673,42 @@ class Swap(unittest.TestCase):
         m, ps = self.simulate("timeout")
         self.assertEqual([p.team for p in ps], ["red", "red", "blue", "blue"])
         self.assertTrue(m.ab_dirty)
+
+    def newcomer_on_red(self):
+        """3 vs 2. The newcomer is the one to sit out, and the 2 vs 2 left then needs a swap."""
+        m, players = start([1400, 1200], [1100, 1000], [1300])
+        players[4].team = "red"
+        m.handle_team_switch(players[4], "spectator", "red")
+        drain()
+        return m, players
+
+    def test_own_spec_is_no_new_roster_change(self):
+        m, ps = self.newcomer_on_red()
+        m.run_in_frame = lambda what, fn, *args: fn(*args)
+        m.handle_round_countdown(2)
+        drain()
+        m.handle_team_switch(ps[4], "red", "spectator")  # the late event of the pass's spec
+        self.assertEqual([p.team for p in ps], ["blue", "red", "red", "blue", "spectator"])
+        self.assertIsNone(m.ab_dirty)
+
+    def test_late_event_of_own_spec_does_not_cancel_the_swap(self):
+        m, ps = self.newcomer_on_red()
+
+        def run_in_frame(what, fn, *args):
+            if what == "swap":  # the spec's team_switch arrives just before the swap is applied
+                m.handle_team_switch(ps[4], "red", "spectator")
+            return fn(*args)
+
+        m.run_in_frame = run_in_frame
+        m.handle_round_countdown(2)
+        drain()
+        self.assertEqual([p.team for p in ps], ["blue", "red", "red", "blue", "spectator"])
+
+    def test_slay_announces_no_swap(self):
+        m, players = self.newcomer_on_red()
+        m.last_action = "slay"
+        m.handle_round_countdown(2)
+        self.assertEqual(m.msgs, [f"^6Next round^7: slay {players[4].name}^7."])
 
 
 if __name__ == "__main__":

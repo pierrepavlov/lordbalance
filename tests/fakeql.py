@@ -44,17 +44,12 @@ def drain():
     raise AssertionError("unbounded tasks")
 
 
-class NonexistentGameError(Exception):
-    """The map changed while a game property was being read."""
-
-
-class NonexistentPlayerError(Exception):
-    """The player left while a snapshot was being read."""
-
-
 class DB(UserDict[str, int]):
     def has_permission(self, p, level):
         return p.admin
+
+    def delete(self, key):
+        return int(self.pop(key, None) is not None)
 
 
 class Base:
@@ -67,7 +62,6 @@ class Base:
             red_score=0,
             blue_score=0,
             teamsize="0",
-            map="test",
             roundlimit=10,
             fraglimit=50,
             capturelimit=8,
@@ -120,8 +114,6 @@ class Base:
 
 class FakeMinqlx(ModuleType):
     Plugin = Base
-    NonexistentGameError = NonexistentGameError
-    NonexistentPlayerError = NonexistentPlayerError
     PRI_HIGH, RET_USAGE, RET_STOP_ALL, RET_STOP = range(1, 5)
     RET_STOP_EVENT = 5
     CHAT_CHANNEL = Obj(reply=print)
