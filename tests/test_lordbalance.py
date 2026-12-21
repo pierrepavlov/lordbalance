@@ -176,6 +176,48 @@ class Commands(unittest.TestCase):
             self.assertEqual(m.exceptions, initial)
 
 
+class UnevenCountdown(unittest.TestCase):
+    def test_missing_position_keeps_the_balance_timer(self):
+        for gt in ("ctf", "tdm"):
+            with self.subTest(gt=gt):
+                m, (_, joiner, _) = start([1000, 1100], [1000], gt=gt)
+                m.cv["qlx_mybalance_uneven_time"] = "2"
+                m.run_in_frame = lambda what, fn, *args: fn(*args)
+                with patch.object(joiner, "position", return_value=None) as position:
+                    m.handle_team_switch(joiner, "spectator", "red")
+                    drain()
+                    position.assert_called_once_with()
+                    self.assertEqual(joiner.team, "red")
+                    trigger(2)
+                    drain()
+                self.assertEqual(joiner.team, "spectator")
+                self.assertIsNone(m.uneven_job)
+
+    def test_team_change_cancels_the_timer_even_without_a_position(self):
+        m, (_, joiner, _) = start([1000, 1100], [1000], gt="tdm")
+        m.cv["qlx_mybalance_uneven_time"] = "2"
+        with patch.object(joiner, "position", return_value=None):
+            m.start_uneven_check(joiner, "red")
+        joiner.team = "spectator"
+        m.handle_team_switch(joiner, "red", "spectator")
+        trigger(2)
+        self.assertFalse(jobs)
+        self.assertIsNone(m.uneven_job)
+
+    def test_valid_position_is_held_until_the_timer_expires(self):
+        m, (_, joiner, _) = start([1000, 1100], [1000], gt="ctf")
+        m.cv["qlx_mybalance_uneven_time"] = "1"
+        with patch.object(joiner, "position", return_value=(12, -3, 0)) as position:
+            m.start_uneven_check(joiner, "red")
+            for tick in range(10):
+                self.assertEqual(position.call_count, tick + 2)
+                position.assert_called_with(x=12, y=-3, z=0)
+                self.assertFalse(jobs)
+                trigger(0.1)
+        self.assertEqual(len(jobs), 1)
+        self.assertIsNone(m.uneven_job)
+
+
 class Teams(unittest.TestCase):
     def test_intervening_swap_preserves_original_players_when_one_newcomer_leaves(self):
         # The best rating-only swap would group both newcomers on blue.

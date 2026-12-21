@@ -1165,23 +1165,34 @@ class mybalance(iouonegirlPlugin):
         else:
             minqlx.delay(delay)(self.check_uneven)(self.uneven_job, 0)
 
-    def check_uneven(self, job, ticks, sid=None, pos=None):
+    def check_uneven(
+        self,
+        job: object,
+        ticks: int,
+        sid: "int | None" = None,
+        pos: "tuple[float, float, float] | None" = None,
+    ) -> None:
         """Count down to the uneven-teams pass in CTF and TDM, one call per tick of
-        0.1 seconds. With a sid, that player is kept at pos for as long as it takes."""
+        0.1 seconds. With a sid and a position, hold that player in place."""
         if job is not self.uneven_job or not self.game_active:
             return
         if ticks <= 0:
             self.uneven_job = None
             self.uneven_teams_pass(direct=True)
             return
-        player = self.player(sid)
-        if not player or player.team == "spectator":
-            return
-        player.position(x=pos[0], y=pos[1], z=pos[2])
-        player.velocity(x=0, y=0, z=0)
-        if ticks % 10 == 0:
-            player.center_print(f"^7Teams are uneven. ^6{ticks // 10}^7s until check.")
-        minqlx.delay(0.1)(self.check_uneven)(job, ticks - 1, sid, pos)
+        if sid is None or pos is None:
+            # No position to hold. Still check the teams when the countdown ends.
+            delay, remaining = ticks / 10, 0
+        else:
+            player = self.player(sid)
+            if not player or player.team == "spectator":
+                return
+            player.position(x=pos[0], y=pos[1], z=pos[2])
+            player.velocity(x=0, y=0, z=0)
+            if ticks % 10 == 0:
+                player.center_print(f"^7Teams are uneven. ^6{ticks // 10}^7s until check.")
+            delay, remaining = 0.1, ticks - 1
+        minqlx.delay(delay)(self.check_uneven)(job, remaining, sid, pos)
 
     @minqlx.thread
     def uneven_teams_pass(self, direct=False, window=None):
