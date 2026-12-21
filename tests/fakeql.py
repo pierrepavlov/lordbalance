@@ -52,13 +52,13 @@ class NonexistentPlayerError(Exception):
     """The player left while a snapshot was being read."""
 
 
-class DB(UserDict):
+class DB(UserDict[str, int]):
     def has_permission(self, p, level):
         return p.admin
 
 
 class Base:
-    _loaded_plugins: ClassVar[dict] = {}
+    _loaded_plugins: ClassVar[dict[str, object]] = {}
 
     def __init__(self, *args):
         self.game = Obj(
@@ -91,7 +91,7 @@ class Base:
         self.cv[k] = v
 
     def get_cvar(self, k, t=str):
-        v = self.cv.get(k)
+        v = self.cv.get(k, "")
         return bool(int(v)) if t is bool else t(v)
 
     def players(self):
@@ -118,17 +118,30 @@ class Base:
     add_command = add_hook
 
 
-minqlx = ModuleType("minqlx")
-minqlx.Plugin = Base
-minqlx.NonexistentGameError = NonexistentGameError
-minqlx.NonexistentPlayerError = NonexistentPlayerError
-minqlx.delay = lambda t: defer(timers, t)
-minqlx.next_frame = defer(frames)
-minqlx.thread = defer(jobs)
-minqlx.console_command = lambda s: None
-minqlx.PRI_HIGH, minqlx.RET_USAGE, minqlx.RET_STOP_ALL, minqlx.RET_STOP = range(1, 5)
-minqlx.RET_STOP_EVENT = 5
-minqlx.CHAT_CHANNEL = Obj(reply=print)
+class FakeMinqlx(ModuleType):
+    Plugin = Base
+    NonexistentGameError = NonexistentGameError
+    NonexistentPlayerError = NonexistentPlayerError
+    PRI_HIGH, RET_USAGE, RET_STOP_ALL, RET_STOP = range(1, 5)
+    RET_STOP_EVENT = 5
+    CHAT_CHANNEL = Obj(reply=print)
+
+    def __init__(self):
+        super().__init__("minqlx")
+        self.next_frame = defer(frames)
+        self.thread = defer(jobs)
+        self._mybalance_kept: dict[str, dict[int, float]] = {}
+
+    @staticmethod
+    def delay(seconds: float):
+        return defer(timers, seconds)
+
+    @staticmethod
+    def console_command(_command: str) -> None:
+        pass
+
+
+minqlx = FakeMinqlx()
 
 
 class Player:
@@ -170,6 +183,8 @@ def load(file):
     from importlib.util import module_from_spec, spec_from_file_location
 
     spec = spec_from_file_location("plugins." + Path(file).stem, file)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"No Python loader for {file}")
     m = module_from_spec(spec)
     from unittest.mock import patch
 
@@ -191,7 +206,7 @@ def start(red=(), blue=(), spec=(), gt="ca", phase="in_progress"):
     frames.clear()
     timers.clear()
     jobs.clear()
-    minqlx._mybalance_kept = {}
+    minqlx._mybalance_kept.clear()
     m = plugin.mybalance()
     timers.clear()
     m.game.type_short = gt

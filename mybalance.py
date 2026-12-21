@@ -154,6 +154,8 @@
 # Admin command: !autobalance [on|off|now]   ("now" runs it at once, e.g. in warmup)
 # ---------------------------------------------------------------------------
 #
+from __future__ import annotations
+
 import collections
 import itertools
 import json
@@ -162,6 +164,7 @@ import os
 import random
 import threading
 import time
+from typing import TypedDict
 
 import minqlx
 import requests
@@ -262,6 +265,59 @@ Split = collections.namedtuple("Split", "team avg_gap level")
 # One possible mid-match swap, see ab_swap_plan.
 SwapOption = collections.namedtuple("SwapOption", "value new_gap red blue together")
 
+Lineup = dict[int, str]  # Steam ID to team colour
+
+
+class PreviousMatch(TypedDict):
+    red: int
+    blue: int
+    gametype: str
+    teams: Lineup
+
+
+class TeamStats(TypedDict):
+    red: int
+    blue: int
+    avg_red: int
+    avg_blue: int
+    avg_gap: float
+    level_gap: float
+
+
+class BalanceSummary(TypedDict):
+    mode: str
+    reason: str
+    ratings_ok: bool
+    moved: list[str]
+    specced: str | None
+
+
+class BalanceInfo(BalanceSummary, total=False):
+    """Fields added as the teams are planned, moved and checked."""
+
+    odd_sid: int | None
+    odd_rule: str
+    before: TeamStats
+    after: TeamStats
+    options: int
+    manual: bool
+    repeat: bool
+    earlier: dict[str, object]
+
+
+class RoundLog(TypedDict):
+    round: int | str | None
+    won: str
+    red: list[str]
+    blue: list[str]
+
+
+class MatchLog(TypedDict):
+    t0: float
+    start: BalanceInfo | None
+    rounds: list[RoundLog]
+    events: list[dict[str, int | str | None]]
+
 
 def parse_rating(text):
     """The rating a command argument stands for, or None if it is not a number >= 0."""
@@ -272,7 +328,7 @@ def parse_rating(text):
     return rating if rating >= 0 else None
 
 
-def line_up(players):
+def line_up(players) -> Lineup:
     """{steam_id: team} for the given players."""
     return {p.steam_id: p.team for p in players}
 
@@ -405,8 +461,8 @@ class mybalance(iouonegirlPlugin):
         for name, default in CVAR_DEFAULTS.items():
             self.set_cvar_once(name, default)
 
-        self.ELO_MIN = self.get_cvar("qlx_elo_limit_min", int)
-        self.ELO_MAX = self.get_cvar("qlx_elo_limit_max", int)
+        self.elo_min: int = self.get_cvar("qlx_elo_limit_min", int)
+        self.elo_max: int = self.get_cvar("qlx_elo_limit_max", int)
         self.GAMES_NEEDED = self.get_cvar("qlx_elo_games_needed", int)
         self.elo_bumps = []    # [[games_needed, elo_bump]] for regulars, small to big
         try:
@@ -455,7 +511,7 @@ class mybalance(iouonegirlPlugin):
 
         # Auto-balance: ratings and the start balance
         self.ab_ratings = {}        # (steam_id, gametype) -> (rating, games, time fetched)
-        self.ab_prev_match = None   # {"red": score, "blue": score, "gametype": .., "teams": {steam_id: team}}
+        self.ab_prev_match: PreviousMatch | None = None
         self.ab_start_done = False  # a start balance has set up the log and the per-match state for this match
         self.ab_pending = None      # the start-balance job that has not reached a result yet
         self.ab_pending_repeat = False  # ... and whether that job only adjusts teams that were already built
@@ -483,7 +539,7 @@ class mybalance(iouonegirlPlugin):
         self.ab_moved = set()
         self.ab_moved_midmatch = set()  # ... and those moved after the match started: never part of a swap
         self.ab_warned = (0, set())  # (round, steam ids named in the "Next round" line of that round)
-        self.ab_log = self.ab_new_log()
+        self.ab_log: MatchLog = self.ab_new_log()
 
         # Auto-balance: the waiting line
         self.ab_waiting = []        # [(steam_id, since)]: want to play, wait for a second player or a free spot
@@ -676,7 +732,7 @@ class mybalance(iouonegirlPlugin):
             try:
                 red, blue = int(data["TSCORE0"]), int(data["TSCORE1"])
             except (KeyError, TypeError, ValueError):
-                red, blue = self.game.red_score, self.game.blue_score
+                red, blue = int(self.game.red_score), int(self.game.blue_score)
             gt = str(data.get("GAME_TYPE") or self.game.type_short).lower()
             aborted = bool(data.get("ABORTED"))
             teams = self.teams()
@@ -900,7 +956,7 @@ class mybalance(iouonegirlPlugin):
             apply(teams, info, info.get("odd_sid", odd))
 
         @minqlx.next_frame
-        def apply(teams, info, sit_out):
+        def apply(teams: Lineup | None, info: BalanceInfo, sit_out: int | None) -> None:
             if job is not self.ab_job or not self.game:
                 return
             if self.game.state != phase or self.game.type_short != gt:
@@ -962,7 +1018,9 @@ class mybalance(iouonegirlPlugin):
             return last.steam_id, False
         return None, True
 
-    def ab_plan(self, before, odd, gt, repeat, why, pick_odd):
+    def ab_plan(
+        self, before: Lineup, odd: int | None, gt: str, repeat: bool, why: str | None, pick_odd: bool
+    ) -> tuple[Lineup | None, BalanceInfo]:
         """Worker thread: fetch the ratings and work out the teams for the start balance.
 
         before: {steam_id: team} as it is now. odd: the player who sits out, if that is
@@ -974,7 +1032,9 @@ class mybalance(iouonegirlPlugin):
         if repeat:      # the ratings were fetched moments ago: only look up players we have nothing for
             need = [s for s in before if not self.ab_has_fresh_rating(s, gt)]
         ok = self.ab_fetch_ratings(need, gt, timeout=START_FETCH_TIMEOUT)
-        info = {"mode": "none", "reason": "no ratings", "ratings_ok": ok, "moved": [], "specced": None}
+        info: BalanceInfo = {
+            "mode": "none", "reason": "no ratings", "ratings_ok": ok, "moved": [], "specced": None,
+        }
         if not ok and not all(self.ab_has_fresh_rating(s, gt) for s in before):
             return None, info
 
@@ -1004,7 +1064,7 @@ class mybalance(iouonegirlPlugin):
         info["options"] = len(options)
         return teams, info
 
-    def ab_start_mode(self, sids, gt):
+    def ab_start_mode(self, sids: list[int], gt: str) -> tuple[str, str]:
         """How much should be shaken up? Decided by the previous match only.
         Returns (mode for choose_team_split, reason for the match log)."""
         prev = self.ab_prev_match
@@ -1027,7 +1087,7 @@ class mybalance(iouonegirlPlugin):
             return "mix", f"last match was one-sided, {score}"
         return "random", f"last match {score}"
 
-    def ab_choose_odd(self, steam_ids, gt):
+    def ab_choose_odd(self, steam_ids: list[int], gt: str) -> int | None:
         """Odd number, and nobody was seen joining a team (the plugin was loaded with the
         players already in). Nobody is picked for his place in a list: the one whose
         sitting out leaves the most even teams does, then the lower rating."""
@@ -1047,7 +1107,7 @@ class mybalance(iouonegirlPlugin):
         return best[1] if best else None
 
     @minqlx.next_frame
-    def ab_report(self, before, planned, odd, gt, info):
+    def ab_report(self, before: Lineup, planned: Lineup, odd: int | None, gt: str, info: BalanceInfo) -> None:
         """One frame after the start balance moved the players: check that the teams
         came out as planned, tell those who were moved and write the chat line."""
         if self.ab_log.get("start") is not info or not self.game or self.game.type_short != gt:
@@ -1079,7 +1139,7 @@ class mybalance(iouonegirlPlugin):
         if not info.get("repeat"):      # one line per match start; later adjustments are silent
             self.msg(f"^6Balanced^7: ^1{stats['avg_red']} ^7vs ^4{stats['avg_blue']}")
 
-    def ab_team_stats(self, team_of, gt):
+    def ab_team_stats(self, team_of: Lineup, gt: str) -> TeamStats:
         """Numbers describing a line-up. team_of: {steam_id: "red"|"blue"}."""
         red = sorted((self.ab_rating(s, gt) for s, t in team_of.items() if t == "red"), reverse=True)
         blue = sorted((self.ab_rating(s, gt) for s, t in team_of.items() if t == "blue"), reverse=True)
@@ -1169,8 +1229,8 @@ class mybalance(iouonegirlPlugin):
         self,
         job: object,
         ticks: int,
-        sid: "int | None" = None,
-        pos: "tuple[float, float, float] | None" = None,
+        sid: int | None = None,
+        pos: tuple[float, float, float] | None = None,
     ) -> None:
         """Count down to the uneven-teams pass in CTF and TDM, one call per tick of
         0.1 seconds. With a sid and a position, hold that player in place."""
@@ -1885,7 +1945,7 @@ class mybalance(iouonegirlPlugin):
             games = self.ab_ratings.get((sid, gt), (0, 0, 0))[1]
             self.ab_ratings[sid, gt] = (rating, games, time.time())
         self.ab_ratings_changed(sid)
-        if self.ELO_MIN <= rating <= self.max_elo(sid):
+        if self.elo_min <= rating <= self.max_elo(sid):
             self.clear_check(sid)
             self.kicked.pop(sid, None)
         channel.reply(f"{name}'s {gt.upper()} rating has been set to ^6{rating}^7.")
@@ -2040,7 +2100,7 @@ class mybalance(iouonegirlPlugin):
             margin = self.get_cvar("qlx_elo_close_enough", int)
             if reason == "uninformative":
                 return f"This server requires at least {self.GAMES_NEEDED} games."
-            limit = self.ELO_MIN if reason == "low" else self.max_elo(sid)
+            limit = self.elo_min if reason == "low" else self.max_elo(sid)
             if abs(elo - limit) > margin:
                 return f"^1Sorry, but your skill rating {elo} is too {reason}!"
 
@@ -2126,7 +2186,7 @@ class mybalance(iouonegirlPlugin):
             return "uninformative", elo
         if games < self.GAMES_NEEDED or (not elo and not games):
             return None     # too few games to judge him by, or nothing known at all: allowed
-        if elo < self.ELO_MIN:
+        if elo < self.elo_min:
             return "low", elo
         if elo > max_elo:
             return "high", elo
@@ -2135,7 +2195,7 @@ class mybalance(iouonegirlPlugin):
     def max_elo(self, sid):
         """The upper rating limit for this player: regulars get a bump (qlx_mybalance_elo_bump_regs)."""
         if not self.elo_bumps:
-            return self.ELO_MAX
+            return self.elo_max
 
         def count(key):
             try:
@@ -2146,11 +2206,11 @@ class mybalance(iouonegirlPlugin):
         games = count(COMPLETED_KEY) + count(LEFT_KEY)
         for threshold, bump in reversed(self.elo_bumps):
             if games >= threshold:
-                return self.ELO_MAX + bump
-        return self.ELO_MAX
+                return self.elo_max + bump
+        return self.elo_max
 
     def cmd_elo_limit(self, player, msg, channel):
-        low, high = self.ELO_MIN, self.ELO_MAX
+        low, high = self.elo_min, self.elo_max
         if self.get_cvar("qlx_elo_block_connecters", bool):
             margin = self.get_cvar("qlx_elo_close_enough", int)
             close_enough = f" (and normal kick when ^6{margin}^7 from limit)" if margin else ""
@@ -2176,12 +2236,12 @@ class mybalance(iouonegirlPlugin):
 
     def cmd_min_elo(self, player, msg, channel):
         if len(msg) < 2:
-            channel.reply(f"^7The minimum skill rating required for this server is: ^6{self.ELO_MIN}^7.")
+            channel.reply(f"^7The minimum skill rating required for this server is: ^6{self.elo_min}^7.")
         elif len(msg) < 3:
             new_elo = parse_rating(msg[1])
             if new_elo is None:
                 return minqlx.RET_USAGE
-            self.ELO_MIN = new_elo
+            self.elo_min = new_elo
             self.release_eligible_players()
             channel.reply(f"^7The server minimum skill rating has been temporarily set to: ^6{new_elo}^7.")
         else:
@@ -2189,12 +2249,12 @@ class mybalance(iouonegirlPlugin):
 
     def cmd_max_elo(self, player, msg, channel):
         if len(msg) < 2:
-            channel.reply(f"^7The maximum skill rating set for this server is: ^6{self.ELO_MAX}^7.")
+            channel.reply(f"^7The maximum skill rating set for this server is: ^6{self.elo_max}^7.")
         elif len(msg) < 3:
             new_elo = parse_rating(msg[1])
             if new_elo is None:
                 return minqlx.RET_USAGE
-            self.ELO_MAX = new_elo
+            self.elo_max = new_elo
             self.release_eligible_players()
             channel.reply(f"^7The server maximum skill ratings has been temporarily set to: ^6{new_elo}^7.")
         else:
@@ -2393,7 +2453,7 @@ class mybalance(iouonegirlPlugin):
 
     # ---- Match log -------------------------------------------------------------
 
-    def ab_new_log(self):
+    def ab_new_log(self) -> MatchLog:
         """An empty match log. t0: when the match started (event times count from it),
         start: how the start balance built the teams, rounds: winner and line-ups of
         each round, events: joins, leaves and what the plugin did."""

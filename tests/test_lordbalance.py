@@ -1,5 +1,6 @@
 """Run from the project root with python3 -B -m unittest discover -s tests."""
 
+import json
 import threading
 import time
 import unittest
@@ -22,6 +23,17 @@ from tests.fakeql import (
 
 
 class Eligibility(unittest.TestCase):
+    def test_limit_commands_change_only_the_temporary_limits(self):
+        m, (p,) = start(spec=[1100])
+        m.cmd_min_elo(p, ["!elomin", "900"], m)
+        m.cmd_max_elo(p, ["!elomax", "1300"], m)
+        self.assertEqual(m.evaluate_elo_games(p, 899, 100), ("low", 899))
+        self.assertIsNone(m.evaluate_elo_games(p, 900, 100))
+        self.assertIsNone(m.evaluate_elo_games(p, 1300, 100))
+        self.assertEqual(m.evaluate_elo_games(p, 1301, 100), ("high", 1301))
+        self.assertEqual(m.get_cvar("qlx_elo_limit_min", int), 0)
+        self.assertEqual(m.get_cvar("qlx_elo_limit_max", int), 1600)
+
     def test_api_change_discards_pending_rating(self):
         m, (admin, p) = start([900], spec=[1750])
         admin.admin = True
@@ -94,7 +106,10 @@ class Recovery(unittest.TestCase):
             m.fetch(p.steam_id, "ca", "elo", results.append)
             drain()
         self.assertEqual(results, [(1100, 100)])
-        self.assertIs(logs.records[0].exc_info[1], error)
+        exc_info = logs.records[0].exc_info
+        if exc_info is None:
+            self.fail("The log entry is missing the exception")
+        self.assertIs(exc_info[1], error)
 
     def test_disconnect_during_announcement_does_not_skip_balancing(self):
         m, _players = start([1000, 1100], [900])
@@ -131,6 +146,61 @@ class Recovery(unittest.TestCase):
         (row,) = record["players"]
         self.assertEqual(row["sid"], str(p.steam_id))
         self.assertNotIn("score", row)
+
+
+class MatchHistory(unittest.TestCase):
+    def test_fallback_scores_are_numeric_when_choosing_the_next_teams(self):
+        for gt, red, blue, mode in (
+            ("ca", 10, 7, "keep"),
+            ("ca", 10, 6, "random"),
+            ("ca", 10, 5, "mix"),
+            ("ctf", 6, 4, "keep"),
+            ("tdm", 75, 25, "mix"),
+        ):
+            with self.subTest(gt=gt, red=red, blue=blue):
+                m, players = start([1000], [1000], gt=gt)
+                m.cv["qlx_mybalance_log"] = "0"
+                m.game.red_score, m.game.blue_score = str(red), str(blue)
+                m.handle_game_end({"TSCORE0": None, "TSCORE1": "invalid"})
+                sids = [p.steam_id for p in players]
+                self.assertEqual(m.ab_start_mode(sids, gt)[0], mode)
+
+    def test_missing_scores_do_not_replace_the_last_valid_result(self):
+        m, _players = start([1000], [1000])
+        m.cv["qlx_mybalance_log"] = "0"
+        m.ab_match_ended({"TSCORE0": "10", "TSCORE1": "7"})
+        previous = m.ab_prev_match
+        self.assertIsNotNone(previous)
+        m.game.red_score = None
+        with self.assertLogs(m.logger, level="WARNING"):
+            m.ab_match_ended({})
+        self.assertIs(m.ab_prev_match, previous)
+
+    def test_match_log_keeps_the_balance_and_players_who_left_after_a_round(self):
+        m, players = start([1600, 1400], [1000, 900], phase="countdown")
+        entries = []
+        m.ab_store_log = entries.append
+        m.handle_game_countdown()
+        drain()
+        m.game.state = "in_progress"
+        m.handle_game_start({})
+        m.ab_round = 1
+        m.handle_round_end({"ROUND": 1, "TEAM_WON": "RED"})
+        leaver = players[0]
+        m.handle_player_disconnect(leaver, "quit")
+        del m.people[leaver.steam_id]
+        m.handle_game_end({"TSCORE0": "10", "TSCORE1": "8"})
+
+        (entry,) = entries
+        record = json.loads(entry)
+        self.assertEqual((record["red_score"], record["blue_score"]), (10, 8))
+        self.assertEqual(record["start"]["before"]["avg_gap"], 550)
+        self.assertEqual(record["start"]["after"]["avg_gap"], 50)
+        self.assertEqual(record["start"]["options"], 1)
+        self.assertEqual(record["rounds"][0]["won"], "red")
+        self.assertIn(str(leaver.steam_id), record["rounds"][0][leaver.team])
+        self.assertEqual(record["events"][0]["type"], "disconnect")
+        self.assertEqual(record["ratings"][str(leaver.steam_id)]["rating"], 1600)
 
 
 class Commands(unittest.TestCase):
