@@ -99,7 +99,10 @@
 # asked to press join again. Players who only watch are never touched.
 #
 # During the match. Nobody is moved unless a player leaves or joins. Then the
-# numbers are evened as before, and if that leaves the average ratings more than
+# last player to join the larger team during the match sits out before anyone
+# who started the match, regardless of score or how many rounds have passed.
+# If both teams have newcomers a rating swap keeps at least one on each team.
+# If evening the numbers leaves the average ratings more than
 # qlx_mybalance_swap_gap apart, two players swap teams at the next round start
 # (CA and FT only). The choices that have to be made then (which team a new
 # player gets, who is moved or sits out when the numbers are uneven) go in
@@ -131,7 +134,7 @@
 #         (both margins are for CA and FT. The other gametypes use 20% and 33% of
 #          the total score instead)
 # - set qlx_mybalance_last_pool "3"
-#       ^ (when someone has to sit out mid-match: choose among this many of the
+#       ^ (when no mid-match joiner is on the larger team: choose among this many of the
 #          lowest scoring players on the bigger team. "1" = always the lowest score)
 # - set qlx_mybalance_swap_gap "30"
 #       ^ (mid-match, after a player has left or joined: if the numbers are even but
@@ -412,10 +415,13 @@ class mybalance(iouonegirlPlugin):
 
         self.game_active = self.game.state == "in_progress"
         self.last_action = DEFAULT_LAST_ACTION
-        # Set by !prevent: at the coming round start the odd player is left alone and
-        # no swap is made. Every round end resets it.
+        # !prevent lasts through both passes for the next round.
         self.prevent = False
+        self.prevent_round = None
+        self.slayed_round = None
+        self.round_window = None    # open only while the round is counting down
         self.warmup_reminders = True    # switched with !reminders
+        self.warmup_job = None
 
         # Rating limits
         self.kicked = {}       # steam_id -> [name, rating]: flagged by the rating check, for !elokicked
@@ -458,10 +464,12 @@ class mybalance(iouonegirlPlugin):
 
         # Auto-balance: the match in progress
         self.ab_round = 0           # number of the round being counted down / played
-        # steam_id -> (round, time) of players who joined a team mid-match, or during the
-        # locked countdown (round 0)
-        self.ab_newcomers = {}
-        self.ab_dirty = False       # a player left or joined mid-match and the ratings have not been looked at since
+        # Keep join order across a mid-match reload. Red/blue switches do not count.
+        self.ab_newcomers = self.ab_kept("newcomers")
+        if not self.game_active:
+            self.ab_newcomers.clear()
+        # A distinct token for each roster change. An older worker cannot clear a newer one.
+        self.ab_dirty = None
         # steam ids the plugin moved to the other team for this match, the start balance
         # included: preferably not moved again, and "moved" in the match log ...
         self.ab_moved = set()
@@ -532,7 +540,7 @@ class mybalance(iouonegirlPlugin):
             return
         self.game_active = False
         self.uneven_job = None
-        self.check_warmup(time.time(), self.game.map)
+        self.start_reminders()
 
     def handle_game_countdown(self):
         if self.game.type_short in ("ffa", "race"):
@@ -544,6 +552,7 @@ class mybalance(iouonegirlPlugin):
             self.autoshuffle(self.ab_job)
 
     def handle_game_start(self, data):
+        self.warmup_job = None
         if self.ab_pending is not None and self.ab_pending is self.ab_job:
             if self.ab_pending_repeat:
                 # Someone came or went in the last moment of the countdown: round 1 takes care of it.
@@ -562,9 +571,10 @@ class mybalance(iouonegirlPlugin):
     def ab_match_started(self):
         # Teams that were built but changed again in the last moment get a look at round 1.
         try:
-            self.ab_dirty = self.ab_balanced is not None and line_up(self.playing().values()) != self.ab_balanced
+            changed = self.ab_balanced is not None and line_up(self.playing().values()) != self.ab_balanced
+            self.ab_dirty = object() if changed else None
         except Exception:
-            self.ab_dirty = False
+            self.ab_dirty = None
         self.ab_moved_midmatch = set()
         if not self.ab_start_done:      # no start balance ran for this match: begin with a clean slate
             self.ab_new_match()
@@ -572,12 +582,15 @@ class mybalance(iouonegirlPlugin):
 
     def handle_round_countdown(self, round_number):
         self.ab_round = round_number
+        self.round_window = object()
+        if self.prevent:
+            self.prevent_round = round_number
         self.ab_fill_spots()
         teams = self.teams()
         if len(teams["red"]) + len(teams["blue"]) <= 1:
             return
         self.announce_round_actions(round_number, teams)
-        self.uneven_teams_pass()
+        self.uneven_teams_pass(window=self.round_window)
 
     def announce_round_actions(self, round_number, teams):
         """Say in one chat line what the uneven-teams pass is about to do. A forecast:
@@ -628,12 +641,18 @@ class mybalance(iouonegirlPlugin):
 
     def handle_round_start(self, round_number):
         self.ab_round = round_number
+        self.round_window = None
+        if self.prevent:
+            self.prevent_round = round_number
         self.ab_fill_spots()
         # A second pass: the first ran just before the start, this one catches whoever came or went since.
         self.uneven_teams_pass(direct=True)
 
     def handle_round_end(self, data):
-        self.prevent = False
+        self.round_window = None
+        if self.prevent_round is not None and str(self.prevent_round) == str(data.get("ROUND", self.ab_round)):
+            self.prevent = False
+            self.prevent_round = None
         self.ab_note_round(data)
 
     def handle_game_end(self, data):
@@ -665,19 +684,24 @@ class mybalance(iouonegirlPlugin):
         finally:
             self.ab_start_done = False
             self.ab_balanced = None
-            self.ab_dirty = False
+            self.ab_dirty = None
 
     def handle_map(self, mapname, factory):
         self.stop_match()
-        self.ab_recheck = None
         self.ab_pending = None
         self.ab_start_done = False
         self.ab_balanced = None
-        self.ab_dirty = False
+        self.ab_dirty = None
 
     def stop_match(self):
         """The match is over or the map changes: call off whatever is still under way for it."""
         self.ab_epoch = object()
+        self.round_window = None
+        self.prevent = False
+        self.prevent_round = None
+        self.slayed_round = None
+        self.warmup_job = None
+        self.ab_recheck = None
         self.ab_waiting = []        # warmup: everyone joins freely again
         self.ab_job = None
         self.uneven_job = None
@@ -687,15 +711,15 @@ class mybalance(iouonegirlPlugin):
         """Start the bookkeeping of a match afresh (keep_moved: except for who was moved)."""
         if not keep_moved:
             self.ab_moved = set()
-        self.ab_newcomers = {}
+        self.ab_newcomers.clear()
         self.ab_round = 0
         self.ab_log = self.ab_new_log()
 
     def handle_unload(self, plugin):
         if plugin == self.__class__.__name__:
-            self.ab_job = None
-            self.game_active = False
-            self.uneven_job = None
+            self.stop_match()
+            self.ab_balanced = None
+            self.ab_pending = None
             for sid in list(self.checks):
                 self.clear_check(sid)
 
@@ -704,10 +728,11 @@ class mybalance(iouonegirlPlugin):
     def handle_player_disconnect(self, player, reason):
         self.ab_note_event(player, "disconnect", player.team)
         self.ab_teamjoin.pop(player.steam_id, None)
+        self.ab_newcomers.pop(player.steam_id, None)
         self.ab_wait_remove(player.steam_id)
         if player.team in ("red", "blue"):
             if self.game_active:
-                self.ab_dirty = True
+                self.ab_dirty = object()
             self.ab_drop_suggestion()
             self.ab_roster_changed()
             # Next frame: while this hook runs he still counts as on his team.
@@ -730,6 +755,7 @@ class mybalance(iouonegirlPlugin):
         if new in ("red", "blue"):
             self.ab_wait_remove(player.steam_id)
         elif old in ("red", "blue"):
+            self.ab_newcomers.pop(player.steam_id, None)
             minqlx.next_frame(self.ab_fill_spots)()     # someone who waits takes the free spot
         self.ab_roster_changed()
         if self.game_active and self.game.type_short in UNEVEN_TIMER_GAMETYPES:
@@ -739,19 +765,17 @@ class mybalance(iouonegirlPlugin):
         """Keep track of a team switch: who joined when (ab_newcomers), that players
         came or went (ab_dirty), and an entry in the match log."""
         try:
-            if not self.game_active:
-                # Joined a balanced team during the countdown: remembered, so that he
-                # is the one who sits out if the numbers are still uneven at round 1.
-                if old == "spectator" and new in ("red", "blue") and self.ab_locked():
-                    self.ab_newcomers[player.steam_id] = (0, time.time())
-                    self.ab_cache_ratings([player.steam_id])
+            if not self.game_active and not self.ab_locked():
                 return
             if old == "spectator" and new in ("red", "blue"):
-                self.ab_newcomers[player.steam_id] = (self.ab_round, time.time())
+                # We may already have registered this join when placing a queued player.
+                self.ab_newcomers.setdefault(player.steam_id, time.monotonic())
                 if self.ab_enabled():
                     self.ab_cache_ratings([player.steam_id])
+            if not self.game_active:
+                return
             if (old in ("red", "blue")) != (new in ("red", "blue")):     # someone came or went (not a swap)
-                self.ab_dirty = True
+                self.ab_dirty = object()
             self.ab_note_event(player, "switch", new, old)
         except Exception as exc:
             self.echo("tracking a team switch failed: {}".format(exc))
@@ -791,6 +815,9 @@ class mybalance(iouonegirlPlugin):
         arg = msg[1].lower()
         if arg in ("on", "off"):
             self.ab_job = None
+            if arg == "off":
+                self.ab_dirty = None
+                self.ab_recheck = None
             self.set_cvar("qlx_mybalance_autobalance", "1" if arg == "on" else "0")
             channel.reply("^7Auto-balance has been turned ^6{}^7.".format(arg))
         elif arg == "now":
@@ -1029,6 +1056,12 @@ class mybalance(iouonegirlPlugin):
                 info["moved"].append(str(sid))
                 live[sid].center_print("You were moved to the {} team".format(team))
         if actual != planned:
+            if actual.keys() - {odd} != planned.keys() and self.ab_locked():
+                # Someone joined or left between apply and this frame. Keep the
+                # lock so that the outstanding roster check can still run.
+                if self.ab_recheck is None:
+                    self.ab_roster_changed()
+                return
             self.ab_balanced = None     # not what was planned: no lock, and the next countdown starts over
             self.msg("^1Balance incomplete^7: check teams.")
             return
@@ -1068,6 +1101,7 @@ class mybalance(iouonegirlPlugin):
         try:
             if token is not self.ab_recheck or not self.ab_locked():
                 return
+            self.ab_recheck = None
             if line_up(self.playing().values()) != self.ab_balanced:
                 self.ab_start_balance(why="players changed")
         except Exception as exc:
@@ -1131,13 +1165,13 @@ class mybalance(iouonegirlPlugin):
         if not player or player.team == "spectator":
             return
         player.position(x=pos[0], y=pos[1], z=pos[2])
-        player.velocity(reset=True)
+        player.velocity(x=0, y=0, z=0)
         if ticks % 10 == 0:
             player.center_print("^7Teams are uneven. ^6{}^7s until check.".format(ticks // 10))
         minqlx.delay(0.1)(self.check_uneven)(job, ticks - 1, sid, pos)
 
     @minqlx.thread
-    def uneven_teams_pass(self, direct=False):
+    def uneven_teams_pass(self, direct=False, window=None):
         """The uneven-teams pass (a worker thread): make the numbers on the two teams equal again.
 
         One player at a time. An even difference: a player is moved across. An odd
@@ -1153,6 +1187,8 @@ class mybalance(iouonegirlPlugin):
             delay_cvar = "g_freezeRoundDelay" if self.game.type_short == "ft" else "g_roundWarmupDelay"
             time.sleep(max(self.get_cvar(delay_cvar, int) / 1000 - 0.8, 0))
 
+        if window is not None and window is not self.round_window:
+            return
         if not self.balance_lock.acquire(False):
             return
         try:
@@ -1170,9 +1206,9 @@ class mybalance(iouonegirlPlugin):
                             for team in ("red", "blue")}
                 diff = len(eligible["red"]) - len(eligible["blue"])
                 if diff == 0:
-                    if not excluded_ids:    # even, and nobody was left out of the count
-                        self.ab_swap(epoch, teams)
-                    return
+                    if excluded_ids or window is None:
+                        return
+                    break
                 if diff == stuck_diff:
                     self.echo("the last action had no effect, stopping this pass")
                     return
@@ -1206,9 +1242,13 @@ class mybalance(iouonegirlPlugin):
                     excluded_ids.add(last.steam_id)
                 stuck_diff = diff if action in ("move", "spec") else None
                 time.sleep(STEP_PAUSE)
-            self.echo("balancing stopped after retry limit (manual switches?)")
+            else:
+                self.echo("balancing stopped after retry limit (manual switches?)")
+                return
         finally:
             self.balance_lock.release()
+        # A slow rating lookup must not block the headcount check at round start.
+        self.ab_swap(epoch, window, teams)
 
     def apply_team_action(self, epoch, teams, last, action, target):
         """Main thread: carry out what the uneven-teams pass chose for `last`, unless
@@ -1223,6 +1263,8 @@ class mybalance(iouonegirlPlugin):
         player = live[last.steam_id]
         if action == "slay":
             player.health = 0
+            if self.game.type_short in ROUND_GAMETYPES:
+                self.slayed_round = self.ab_round
         else:
             self.ab_drop_suggestion()
             player.put(target)
@@ -1250,7 +1292,7 @@ class mybalance(iouonegirlPlugin):
 
     def odd_action(self):
         """What happens to the odd player right now: "spec", "slay" or "ignore"."""
-        if self.prevent:
+        if self.prevent or self.slayed_round == self.ab_round:
             return "ignore"
         if self.last_action == "slay" and "anti_rape" in minqlx.Plugin._loaded_plugins:
             return "spec"
@@ -1307,13 +1349,19 @@ class mybalance(iouonegirlPlugin):
 
         def outcome(src, oth):
             gap = avg(src) - avg(oth)                   # in favour of the bigger team
-            if trailing is None:
-                return (0, abs(gap))                    # level score: as even as possible
             plus = gap if trailing == source_name else -gap
-            return (0, plus) if plus >= 0 else (1, -plus)   # smallest plus for the team behind, else smallest minus
+            against = trailing is not None and plus < 0
+            return (abs(gap) + (LEVEL_TOLERANCE if against else 0), against)
 
         def without(p):
             return [q for q in source if q.steam_id != p.steam_id]
+
+        # A later joiner on the larger team gives up the spot first, even
+        # after several rounds. Scores and ratings cannot override join order.
+        if abs(diff) % 2:
+            joined = [p for p in source if p.steam_id in self.ab_newcomers]
+            if joined:
+                return max(joined, key=lambda p: self.ab_newcomers[p.steam_id])
 
         played = (self.game.red_score + self.game.blue_score) >= 1
         if played:
@@ -1326,10 +1374,6 @@ class mybalance(iouonegirlPlugin):
             candidates = [p for p in ranked if p.steam_id not in self.ab_moved] or ranked
             return min(candidates, key=lambda p: outcome(without(p), other + [p]))
 
-        # Someone sits out. A player who just joined and made the teams uneven is the one.
-        recent = [p for p in source if self.ab_recently_joined(p.steam_id)]
-        if recent:
-            return max(recent, key=lambda p: self.ab_newcomers[p.steam_id][1])
         size = max(1, self.cvar_int("qlx_mybalance_last_pool"))
         if played:
             pool = ranked[:size]
@@ -1340,16 +1384,6 @@ class mybalance(iouonegirlPlugin):
             known = [p for p in ranked if self.ab_join_time(p) > 0]
             pool = known[:size] if known else ranked
         return min(pool, key=lambda p: outcome(without(p), other))
-
-    def ab_recently_joined(self, steam_id):
-        """Did he join a team in this round or the one before (without rounds: in the last 30 seconds)?"""
-        entry = self.ab_newcomers.get(steam_id)
-        if not entry:
-            return False
-        joined_round, joined_time = entry
-        if self.game.type_short in ROUND_GAMETYPES:
-            return self.ab_round - joined_round <= 1
-        return time.time() - joined_time <= 30
 
     def ab_join_time(self, player):
         """When we saw this player go from spec into a team. 0 = not seen: he was already
@@ -1388,15 +1422,17 @@ class mybalance(iouonegirlPlugin):
 
     def cmd_prevent_last(self, player, msg, channel):
         self.prevent = True
+        self.prevent_round = self.ab_round if self.round_window is not None else None
         channel.reply("^7You will prevent the last player to be acted on at the start of next round.")
 
     # ---- During the match: one swap when the ratings have drifted --------------
 
-    def ab_swap(self, epoch, teams):
+    def ab_swap(self, epoch, window, teams):
         """Part of the uneven-teams pass (its thread): the numbers are even now, so if players
         came or went since the ratings were last looked at, see whether one swap is needed."""
         try:
-            if self.prevent or not self.ab_dirty or not self.ab_enabled():
+            change = self.ab_dirty
+            if window is not self.round_window or self.prevent or not change or not self.ab_enabled():
                 return
             gt = self.game.type_short
             red, blue = list(teams["red"]), list(teams["blue"])
@@ -1405,20 +1441,10 @@ class mybalance(iouonegirlPlugin):
             missing = [p.steam_id for p in red + blue if not self.ab_has_fresh_rating(p.steam_id, gt)]
             if missing and not self.ab_fetch_ratings(missing, gt, timeout=2):
                 return                      # no rating for a newcomer yet: look again next round
+            if window is not self.round_window or change is not self.ab_dirty:
+                return
             swap = self.ab_swap_plan(red, blue)
-            if swap is None:
-                self.ab_dirty = False       # looked at: fine as it is, or nothing we may do
-                return
-            r, b = swap
-            if not self.run_in_frame("swap", self.apply_swap, epoch, red + blue, r, b):
-                return
-            self.ab_dirty = False
-            self.ab_moved.update((r.steam_id, b.steam_id))
-            self.ab_moved_midmatch.update((r.steam_id, b.steam_id))   # moved across at most once per match
-            self.ab_note_event(r, "plugin_swap", "blue", "red")
-            self.ab_note_event(b, "plugin_swap", "red", "blue")
-            if not (self.ab_warned[0] == self.ab_round and {r.steam_id, b.steam_id} <= self.ab_warned[1]):
-                self.msg("^6Teams^7: swap {}^7/{}^7.".format(r.name, b.name))
+            self.run_in_frame("swap", self.apply_swap, epoch, window, change, red + blue, swap)
         except Exception as exc:
             self.echo("swap check failed: {}".format(exc))
 
@@ -1449,6 +1475,10 @@ class mybalance(iouonegirlPlugin):
             return None
         trailing = self.ab_trailing()
         red_ids = {p.steam_id for p in red}
+        # A swap that puts both members of a newly joined pair on one side
+        # would bench an original player if one of the pair left afterwards.
+        new_red = red_ids.intersection(self.ab_newcomers)
+        new_blue = {p.steam_id for p in blue if p.steam_id in self.ab_newcomers}
         best_two = {p.steam_id for p in sorted(red + blue, key=lambda p: (-rating(p), p.steam_id))[:2]}
         together_now = len(best_two & red_ids) != 1
         options = []
@@ -1458,7 +1488,14 @@ class mybalance(iouonegirlPlugin):
             for b in blue:
                 if b.steam_id in self.ab_moved_midmatch or b.steam_id in skip:
                     continue
+                if new_red and new_blue:
+                    if len(new_red) == 1 and r.steam_id in new_red and b.steam_id not in new_blue:
+                        continue
+                    if len(new_blue) == 1 and b.steam_id in new_blue and r.steam_id not in new_red:
+                        continue
                 new_gap = gap - 2 * (rating(r) - rating(b)) / size
+                if abs(new_gap) > abs(gap) - SWAP_MIN_GAIN:
+                    continue
                 # Swapping exactly one of the two best changes whether they share a team.
                 together = together_now != ((r.steam_id in best_two) != (b.steam_id in best_two))
                 value = abs(new_gap)                # as even as possible ...
@@ -1468,8 +1505,6 @@ class mybalance(iouonegirlPlugin):
         if not options:
             return None
         best = min(options, key=lambda o: o.value)
-        if abs(best.new_gap) > abs(gap) - SWAP_MIN_GAIN:    # not worth moving two players for
-            return None
         close = [o for o in options if o.value <= best.value + LEVEL_TOLERANCE]
 
         def score(p):
@@ -1480,17 +1515,28 @@ class mybalance(iouonegirlPlugin):
         pick = min(close, key=lambda o: (o.together, score(o.red) + score(o.blue), o.value))
         return pick.red, pick.blue
 
-    def apply_swap(self, epoch, players, r, b):
-        """Main thread: swap r (on red) and b (on blue), unless something has changed
-        since the swap was worked out. Returns whether it was done."""
-        if not self.game_active or epoch is not self.ab_epoch or self.prevent:
+    def apply_swap(self, epoch, window, change, players, swap):
+        """Only acknowledge a decision while its countdown and roster are still current."""
+        if (not self.game_active or epoch is not self.ab_epoch or self.prevent or not self.ab_enabled()
+                or window is not self.round_window or change is not self.ab_dirty):
             return False
         live = self.playing()
         if line_up(live.values()) != line_up(players):
             return False
+        if swap is None:
+            self.ab_dirty = None
+            return True
+        r, b = swap
         self.ab_drop_suggestion()
         live[r.steam_id].put("blue")
         live[b.steam_id].put("red")
+        self.ab_dirty = None
+        self.ab_moved.update((r.steam_id, b.steam_id))
+        self.ab_moved_midmatch.update((r.steam_id, b.steam_id))
+        self.ab_note_event(r, "plugin_swap", "blue", "red")
+        self.ab_note_event(b, "plugin_swap", "red", "blue")
+        if not (self.ab_warned[0] == self.ab_round and {r.steam_id, b.steam_id} <= self.ab_warned[1]):
+            self.msg("^6Teams^7: swap {}^7/{}^7.".format(r.name, b.name))
         live[r.steam_id].center_print("You were moved to the blue team")
         live[b.steam_id].center_print("You were moved to the red team")
         return True
@@ -1505,16 +1551,23 @@ class mybalance(iouonegirlPlugin):
         The same goes for the rest of the countdown once the start balance has
         built the teams, and nobody can switch between red and blue then."""
         try:
+            if player.steam_id in self.restricted and new in ("red", "blue", "any", "free"):
+                player.tell("^6Your rating only allows you to spectate.")
+                return minqlx.RET_STOP_ALL
             locked = self.ab_locked()
             if not locked and not self.ab_wait_active():
-                return
-            if player.steam_id in self.restricted:
                 return
             if locked and old in ("red", "blue") and new in ("red", "blue", "any"):
                 player.tell("^7Teams are locked until the match starts.")
                 return minqlx.RET_STOP_ALL
             if old != "spectator" or new not in ("red", "blue", "any"):
                 return
+            # A disconnect schedules a fill for the next frame. Honour the
+            # queue even if a new join attempt gets here first.
+            if self.ab_waiting:
+                self.ab_fill_spots()
+                if player.steam_id in self.playing():
+                    return minqlx.RET_STOP_ALL
             teams = self.teams()
             red, blue = len(teams["red"]), len(teams["blue"])
             try:
@@ -1525,7 +1578,7 @@ class mybalance(iouonegirlPlugin):
                 target = "red" if red < blue else "blue"
                 if target == new or (limit and len(teams[target]) >= limit):
                     return
-                player.put(target)
+                self.ab_place_joiner(player, target)
                 player.tell("^7You were placed on {}^7.".format(TEAM_LABEL[target]))
                 return minqlx.RET_STOP_ALL
             if limit and red >= limit:      # full: the server says so itself
@@ -1600,6 +1653,12 @@ class mybalance(iouonegirlPlugin):
             p.center_print(text)
             p.tell("^7" + text)
 
+    def ab_place_joiner(self, player, target):
+        """A team can be visible to the round check before its team_switch event arrives."""
+        player.put(target)
+        self.ab_newcomers[player.steam_id] = time.monotonic()
+        self.ab_wait_remove(player.steam_id)
+
     def ab_fill_spots(self):
         """A spot is free and someone is waiting for one: he takes it."""
         try:
@@ -1614,9 +1673,8 @@ class mybalance(iouonegirlPlugin):
                 if not fresh:
                     break
                 player = fresh.pop(0)
-                self.ab_wait_remove(player.steam_id)
                 target = "red" if red < blue else "blue"
-                player.put(target)
+                self.ab_place_joiner(player, target)
                 player.tell("^7A spot is free: you were placed on {}^7.".format(TEAM_LABEL[target]))
             self.ab_wait_prompt(stale, "A spot is free: press join.")
         except Exception as exc:
@@ -1638,8 +1696,7 @@ class mybalance(iouonegirlPlugin):
 
         to_red, to_blue = (first, second) if value(first, second) <= value(second, first) else (second, first)
         for player, target in ((to_red, "red"), (to_blue, "blue")):
-            self.ab_wait_remove(player.steam_id)
-            player.put(target)
+            self.ab_place_joiner(player, target)
             player.tell("^7You were placed on {}^7.".format(TEAM_LABEL[target]))
 
     # ---- Ratings ---------------------------------------------------------------
@@ -1653,6 +1710,17 @@ class mybalance(iouonegirlPlugin):
         """Do we have a rating for him that is fresh enough to decide on?"""
         entry = self.ab_ratings.get((sid, gt))
         return entry is not None and time.time() - entry[2] <= CACHE_EXPIRE
+
+    def ab_ratings_changed(self, sid=None):
+        """A previous start plan and any pending swap were based on different ratings."""
+        if sid is not None and sid not in self.playing():
+            return
+        self.ab_job = self.ab_pending = self.ab_recheck = None
+        self.ab_balanced = None
+        if self.ab_dirty:
+            self.ab_dirty = object()
+        if self.game.state == "countdown" and self.ab_enabled():
+            self.ab_start_balance()
 
     def ab_fetch_ratings(self, steam_ids, gt, timeout=REQUEST_TIMEOUT):
         """Look these players up at qlstats and cache the answer. It waits for qlstats,
@@ -1669,6 +1737,10 @@ class mybalance(iouonegirlPlugin):
             self.echo("rating lookup failed: {}".format(exc))
             return False
 
+        return self.ab_store_ratings(steam_ids, gt, api, ratings)
+
+    def ab_store_ratings(self, steam_ids, gt, api, ratings):
+        """Apply the same default and local overrides to batch and connection lookups."""
         default = self.cvar_int("qlx_mybalance_default_rating")
         with self.ratings_lock:
             if api != self.get_cvar("qlx_balanceApi"):
@@ -1695,7 +1767,7 @@ class mybalance(iouonegirlPlugin):
             self.echo("rating cache failed: {}".format(exc))
 
     @staticmethod
-    def lookup(ids, gt, api, timeout=REQUEST_TIMEOUT, skip_untracked=False):
+    def lookup(ids, gt, api, timeout=REQUEST_TIMEOUT, skip_untracked=False, untracked_ids=None):
         """Ask qlstats: {steam_id: (rating, games)} for those it has a gt rating for.
         Raises if qlstats cannot be reached or the answer makes no sense."""
         url = "http://qlstats.net/{}/{}".format(api, "+".join(map(str, ids)))
@@ -1705,22 +1777,24 @@ class mybalance(iouonegirlPlugin):
         if not isinstance(data, dict) or not isinstance(data.get("players"), list):
             raise ValueError("Invalid qlstats response")
 
-        untracked = {int(sid) for sid in data.get("untracked", [])} if skip_untracked else set()
+        untracked = {int(sid) for sid in data.get("untracked", [])}
+        if untracked_ids is not None:
+            untracked_ids.update(untracked)
         ratings = {}
         for row in data["players"]:
             if not isinstance(row, dict):
                 raise ValueError("Invalid qlstats player")
             sid = int(row["steamid"])
-            if sid not in untracked and gt in row:
+            if gt in row and not (skip_untracked and sid in untracked):
                 stats = row[gt]
                 ratings[sid] = int(stats["elo"]), int(stats["games"])
         return ratings
 
-    def lookup_one(self, sid, gt, api):
+    def lookup_one(self, sid, gt, api, untracked_ids=None):
         """(rating, games) of one player, (0, 0) if qlstats has none for him, None if qlstats fails."""
         for attempt in range(MAX_ATTEMPTS):
             try:
-                return self.lookup([sid], gt, api).get(sid, (0, 0))
+                return self.lookup([sid], gt, api, untracked_ids=untracked_ids).get(sid, (0, 0))
             except LOOKUP_ERRORS as exc:
                 if attempt == MAX_ATTEMPTS - 1:
                     self.echo("rating lookup failed: {}".format(exc))
@@ -1728,7 +1802,15 @@ class mybalance(iouonegirlPlugin):
 
     @minqlx.thread
     def fetch(self, sid, gt, api, ready):
-        ready(self.lookup_one(sid, gt, api))
+        untracked = set()
+        result = self.lookup_one(sid, gt, api, untracked)
+        if result is not None and gt in AB_GAMETYPES:
+            try:
+                ratings = {} if sid in untracked else {sid: result}
+                self.ab_store_ratings([sid], gt, api, ratings)
+            except Exception as exc:
+                self.echo("rating cache failed: {}".format(exc))
+        ready(result)
 
     def cmd_elo_type(self, player, msg, channel):
         if len(msg) < 2:
@@ -1745,10 +1827,16 @@ class mybalance(iouonegirlPlugin):
             choice = msg[1].lower()
             if choice not in rankings:
                 return minqlx.RET_USAGE
-            self.set_cvar("qlx_balanceApi", rankings[choice])
-            with self.ratings_lock:
-                self.ab_ratings.clear()
-            self.ab_job = None      # a start balance under way was planned on the other ratings
+            if rankings[choice] != self.get_cvar("qlx_balanceApi"):
+                self.set_cvar("qlx_balanceApi", rankings[choice])
+                with self.ratings_lock:
+                    self.ab_ratings.clear()
+                self.ab_ratings_changed()
+                for sid in list(self.checks):
+                    self.clear_check(sid)
+                    current = self.player(sid)
+                    if current:
+                        self.handle_player_connect(current, connected=True)
             channel.reply("^7Switched to ^6{}^7 rankings.".format(choice.upper()))
 
     def cmd_setrating(self, player, msg, channel):
@@ -1768,6 +1856,7 @@ class mybalance(iouonegirlPlugin):
             self.db[RATING_KEY.format(sid, gt)] = rating
             games = self.ab_ratings.get((sid, gt), (0, 0, 0))[1]
             self.ab_ratings[sid, gt] = (rating, games, time.time())
+        self.ab_ratings_changed(sid)
         if self.ELO_MIN <= rating <= self.max_elo(sid):
             self.clear_check(sid)
             self.kicked.pop(sid, None)
@@ -1786,6 +1875,7 @@ class mybalance(iouonegirlPlugin):
             if key in self.db:
                 del self.db[key]
             self.ab_ratings.pop((sid, gt), None)
+        self.ab_ratings_changed(sid)
         self.ab_cache_ratings([sid])
         channel.reply("{}'s locally set {} rating has been deleted.".format(name, gt.upper()))
         return minqlx.RET_STOP
@@ -1845,7 +1935,7 @@ class mybalance(iouonegirlPlugin):
 
     # ---- Rating limits ---------------------------------------------------------
 
-    def handle_player_connect(self, player):
+    def handle_player_connect(self, player, connected=False):
         """Start the rating check of a connecting player.
 
         A returned string refuses the connection with that text; the client then
@@ -1857,9 +1947,11 @@ class mybalance(iouonegirlPlugin):
         gt = self.game.type_short
         if self.is_exempt(player):
             self.clear_check(sid)
+            if self.ab_enabled():
+                self.ab_cache_ratings([sid])
             return
 
-        block = self.get_cvar("qlx_elo_block_connecters", bool)
+        block = not connected and self.get_cvar("qlx_elo_block_connecters", bool)
         api = self.get_cvar("qlx_balanceApi")
         check = self.checks.get(sid)
         if block and check and check["block"] and check["gt"] == gt and check["api"] == api:
@@ -1875,6 +1967,9 @@ class mybalance(iouonegirlPlugin):
         @minqlx.next_frame
         def ready(result):
             if self.checks.get(sid) is not check:
+                return
+            if api != self.get_cvar("qlx_balanceApi"):
+                self.clear_check(sid)
                 return
             check["rating"] = result
             if block:
@@ -1943,7 +2038,8 @@ class mybalance(iouonegirlPlugin):
             if not player:
                 self.clear_check(sid, disconnected=True)
                 return None
-            if not self.game or self.game.type_short != check["gt"] or self.is_exempt(player):
+            if (not self.game or self.game.type_short != check["gt"] or self.is_exempt(player)
+                    or check["api"] != self.get_cvar("qlx_balanceApi")):
                 self.clear_check(sid)
                 return None
             if not self.evaluate_elo_games(player, *check["rating"]):
@@ -2034,6 +2130,15 @@ class mybalance(iouonegirlPlugin):
             self.msg("^7Players who don't have a skill rating between ^6{} ^7and ^6{} ^7are only "
                      "allowed to spec.".format(low, high))
 
+    def release_eligible_players(self):
+        """A relaxed limit also applies to players restricted to spectating indefinitely."""
+        for sid in list(self.restricted):
+            current, check = self.player(sid), self.checks.get(sid)
+            if not current or not check or check["gt"] != self.game.type_short:
+                self.clear_check(sid)
+            elif self.is_exempt(current) or not self.evaluate_elo_games(current, *check["rating"]):
+                self.clear_check(sid)
+
     def cmd_min_elo(self, player, msg, channel):
         if len(msg) < 2:
             channel.reply("^7The minimum skill rating required for this server is: ^6{}^7.".format(self.ELO_MIN))
@@ -2042,6 +2147,7 @@ class mybalance(iouonegirlPlugin):
             if new_elo is None:
                 return minqlx.RET_USAGE
             self.ELO_MIN = new_elo
+            self.release_eligible_players()
             channel.reply("^7The server minimum skill rating has been temporarily set to: ^6{}^7.".format(new_elo))
         else:
             return minqlx.RET_USAGE
@@ -2054,6 +2160,7 @@ class mybalance(iouonegirlPlugin):
             if new_elo is None:
                 return minqlx.RET_USAGE
             self.ELO_MAX = new_elo
+            self.release_eligible_players()
             channel.reply("^7The server maximum skill ratings has been temporarily set to: ^6{}^7.".format(new_elo))
         else:
             return minqlx.RET_USAGE
@@ -2208,17 +2315,24 @@ class mybalance(iouonegirlPlugin):
             return minqlx.RET_USAGE
         if choice == "on" and not self.warmup_reminders:
             self.warmup_reminders = True
-            self.check_warmup(time.time(), self.game.map)
-        self.warmup_reminders = choice == "on"
+            self.start_reminders()
+        elif choice == "off":
+            self.warmup_reminders = False
+            self.warmup_job = None
         channel.reply("^7Warmup reminders have been turned ^6{}^7.".format(choice))
 
-    @minqlx.thread
-    def check_warmup(self, started, mapname):
-        """Remind the players to ready up for as long as this warmup goes on."""
-        while self.reminders_wanted(mapname):
-            if time.time() - started < self.get_cvar("qlx_mybalance_warmup_seconds", int):
-                time.sleep(1)
-                continue
+    def start_reminders(self):
+        self.warmup_job = object()
+        self.check_warmup(self.warmup_job, time.monotonic(), self.game.map)
+
+    def check_warmup(self, job, started, mapname):
+        """One timer per warmup. Wait for the second player even on an empty map."""
+        if job is not self.warmup_job or not self.reminders_wanted(mapname):
+            return
+        teams = self.teams()
+        delay = 1
+        if (len(teams["red"]) + len(teams["blue"]) > 1
+                and time.monotonic() - started >= self.cvar_int("qlx_mybalance_warmup_seconds")):
             plugins = minqlx.Plugin._loaded_plugins
             if "maps" in plugins and plugins["maps"].plugin_active:
                 text = "^7Type ^2!s^7 to skip this map, or ^3ready up^7! "
@@ -2230,20 +2344,17 @@ class mybalance(iouonegirlPlugin):
                 text += shuffle_note
             self.msg(text.replace("\n", ""))    # the line break is for the centre print
             self.center_print(text)
-            time.sleep(self.get_cvar("qlx_mybalance_warmup_interval", int))
+            delay = max(1, self.cvar_int("qlx_mybalance_warmup_interval"))
+        minqlx.delay(delay)(self.check_warmup)(job, started, mapname)
 
     def reminders_wanted(self, mapname):
-        """Does the reminder thread of the warmup on this map still have a job to do?"""
+        """Is this still the same warmup on the active plugin instance?"""
         game = self.game
         if not game or game.state != "warmup" or game.map != mapname or not self.warmup_reminders:
             return False
-        # A reload can leave an older reminder thread running.
         if minqlx.Plugin._loaded_plugins.get(self.__class__.__name__) is not self:
             return False
-        if self.get_cvar("qlx_mybalance_warmup_seconds", int) <= -1:     # reminders are switched off
-            return False
-        teams = self.teams()
-        return len(teams["red"] + teams["blue"]) > 1
+        return self.cvar_int("qlx_mybalance_warmup_seconds") >= 0
 
     # ---- Match log -------------------------------------------------------------
 
