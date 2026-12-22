@@ -7,7 +7,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as Obj
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tests.fakeql import (
     Base,
@@ -435,18 +435,46 @@ class Teams(unittest.TestCase):
         m.lookup = down
         m.ab_start_balance()
         drain()
-        return people, asked
+        return m, people, asked
 
     def test_local_ratings_balance_the_teams_without_qlstats(self):
-        people, asked = self.start_without_qlstats(local=4)
+        _m, people, asked = self.start_without_qlstats(local=4)
         self.assertEqual(asked, [])
         self.assertNotEqual(people[0].team, people[1].team)
         self.assertEqual([p.team for p in people].count("red"), 2)
 
-    def test_only_players_without_a_local_rating_are_looked_up(self):
-        people, asked = self.start_without_qlstats(local=3)
+    def test_unknown_player_counts_as_default_without_qlstats(self):
+        m, people, asked = self.start_without_qlstats(local=3)
         self.assertEqual(asked, [people[3].steam_id])
-        self.assertEqual([p.team for p in people], ["red", "red", "blue", "blue"])
+        self.assertEqual(m.ab_rating(people[3].steam_id, "ca"), 500)
+        self.assertEqual(people[0].team, people[3].team)    # 1800 + 500 against 1700 + 900
+        self.assertNotEqual(people[0].team, people[1].team)
+        self.assertTrue(any("does not answer" in msg for msg in m.msgs))
+        # The guess is not kept as his rating, and a second attempt does not wait again.
+        self.assertFalse(m.ab_has_fresh_rating(people[3].steam_id, "ca"))
+        m.ab_start_balance()
+        drain()
+        self.assertEqual(len(asked), 1)
+
+    def test_old_rating_goes_before_the_default_without_qlstats(self):
+        m, ps = start([1800, 1700], [900, 800], phase="countdown")
+        for key, (rating, games, _) in list(m.ab_ratings.items()):
+            m.ab_ratings[key] = (rating, games, 0)
+        m.lookup = Mock(side_effect=plugin.requests.RequestException("down"))
+        m.ab_start_balance()
+        drain()
+        self.assertEqual(ps[0].team, ps[3].team)
+        self.assertFalse(any("does not answer" in msg for msg in m.msgs))
+
+    def test_hanging_lookup_does_not_outlast_the_countdown(self):
+        m, ps = start([1800, 1700], [900, 800], phase="countdown")
+        release = threading.Event()
+        self.addCleanup(release.set)
+        m.lookup = lambda *args, **kwargs: release.wait(5) and {}
+        with patch.object(plugin, "START_FETCH_TIMEOUT", 0.05):
+            m.ab_start_balance()
+            drain()
+        self.assertEqual(ps[0].team, ps[3].team)
 
     def test_local_rating_change_rechecks_warmup_teams(self):
         m, (p, q, _r, _s) = start([1600, 900], [1500, 1000], phase="warmup")
@@ -496,7 +524,7 @@ class Teams(unittest.TestCase):
             for player in (p, q):
                 m.handle_player_connect(player)
             drain()
-        self.assertEqual(m.ab_rating(p.steam_id, "ca"), 900)
+        self.assertEqual(m.ab_rating(p.steam_id, "ca"), 500)
         self.assertEqual(m.ab_rating(q.steam_id, "ca"), 1400)
 
     def test_queue_priority_in_frame_after_disconnect(self):
@@ -617,6 +645,17 @@ class Teams(unittest.TestCase):
 
 
 class Swap(unittest.TestCase):
+    def test_swap_uses_the_default_after_one_round_without_qlstats(self):
+        m, ps = start([1600, 1500], [1000, 0])
+        del m.ab_ratings[ps[3].steam_id, "ca"]
+        m.lookup = Mock(side_effect=plugin.requests.RequestException("down"))
+        m.run_in_frame = lambda what, action, *args: action(*args)
+        m.ab_dirty = object()
+        for moved in (False, True):
+            m.handle_round_countdown(2)
+            drain()
+            self.assertEqual(any(("put", "blue") in p.actions for p in ps), moved)
+
     def simulate(self, event):
         if event == "roster":
             m, ps = start([1100, 1500], [1200, 1400])

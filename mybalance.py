@@ -86,7 +86,8 @@
 #       one-sided match  -> the old teams are mixed as much as possible
 #       anything else    -> rating only, one of them at random (a result in
 #                           between, mostly new players, no previous match)
-# If qlstats does not answer in time the chat says so and nothing is touched.
+# If qlstats does not answer in time the teams are built anyway, on the ratings that
+# are known; a player without one counts as qlx_mybalance_default_rating.
 #
 # Countdown. For the rest of that countdown the teams are locked: nobody can
 # switch between red and blue, and a spectator who joins gets the team that
@@ -132,8 +133,9 @@
 
 # - set qlx_mybalance_autobalance "1"
 #       ^ (master switch. "0" gives the old behaviour, including autoshuffle)
-# - set qlx_mybalance_default_rating "900"
-#       ^ (rating used for players qlstats has no rating for, or who are untracked)
+# - set qlx_mybalance_default_rating "500"
+#       ^ (rating used for players qlstats has no rating for, or who are untracked, and
+#          for players whose rating is not known because qlstats does not answer)
 # - set qlx_mybalance_keep_gap "20"
 #       ^ (after an even match the teams are left alone if their average ratings
 #          differ by less than this)
@@ -203,7 +205,7 @@ CVAR_DEFAULTS = {
     "qlx_elo_close_enough": "20",
     # auto-balance
     "qlx_mybalance_autobalance": "1",
-    "qlx_mybalance_default_rating": "900",
+    "qlx_mybalance_default_rating": "500",
     "qlx_mybalance_keep_gap": "20",
     "qlx_mybalance_even_margin": "3",
     "qlx_mybalance_blowout_margin": "5",
@@ -254,6 +256,7 @@ MAX_EXACT_PLAYERS = 20   # up to here every split is tried; above it a bounded s
 # are equally good, and a mid-match choice may be this much worse if it favours the team behind.
 LEVEL_TOLERANCE = 5
 START_FETCH_TIMEOUT = 5  # seconds to wait for qlstats during the countdown
+LOOKUP_PAUSE = 10        # seconds without new batch lookups after a failed one, so a countdown waits only once
 RECHECK_DELAY = 0.3      # seconds to wait after a player joins or leaves during the countdown
 WAIT_KEEP = 1800         # seconds a player who asked to join keeps his place in line
 PROMPT_EVERY = 30        # seconds between two "press join" messages to the same player
@@ -293,6 +296,7 @@ class BalanceSummary(TypedDict):
     mode: str
     reason: str
     ratings_ok: bool
+    guessed: int        # players without a rating because qlstats did not answer
     moved: list[str]
     specced: str | None
 
@@ -531,6 +535,8 @@ class mybalance(iouonegirlPlugin):
         self.ab_prev_match: PreviousMatch | None = None
         self.ab_start_done = False  # a start balance has set up the log and the per-match state for this match
         self.ab_pending = None      # the start-balance job that has not reached a result yet
+        self.ab_lookup_after = 0    # time.monotonic() from which qlstats may be asked for a batch again
+        self.ab_swap_failed = None  # the change (ab_dirty) whose swap check already waited a round for ratings
         self.ab_pending_repeat = False  # ... and whether that job only adjusts teams that were already built
         # {steam_id: team} as the last start balance left the teams, until the match ends.
         # While the countdown runs, this being set also means: the teams are locked.
@@ -945,7 +951,7 @@ class mybalance(iouonegirlPlugin):
             apply(teams, info, sit_out)
 
         @minqlx.next_frame
-        def apply(teams: Lineup | None, info: BalanceInfo, sit_out: int | None) -> None:
+        def apply(teams: Lineup, info: BalanceInfo, sit_out: int | None) -> None:
             if job is not self.ab_job:      # a newer start balance, or the match has started
                 return
             if self.game.state != phase:
@@ -972,9 +978,9 @@ class mybalance(iouonegirlPlugin):
             if earlier:     # the log keeps how the teams were built before this adjustment
                 info["earlier"] = {k: earlier.get(k) for k in ("mode", "reason", "moved", "specced", "earlier")}
             self.ab_log["start"] = info
-            if teams is None:
-                self.msg("^1No ratings from qlstats^7: teams not balanced.")
-                return
+            if info["guessed"]:
+                self.msg(f"^3qlstats does not answer^7: ^6{info['guessed']}^7 without a rating "
+                         f"count as ^6{self.cvar_int('qlx_mybalance_default_rating')}^7.")
 
             if sit_out is not None or any(before[sid] != target for sid, target in teams.items()):
                 self.ab_drop_suggestion()
@@ -1004,22 +1010,20 @@ class mybalance(iouonegirlPlugin):
 
     def ab_plan(
         self, before: Lineup, odd: int | None, gt: str, repeat: bool, why: str | None, pick_odd: bool
-    ) -> tuple[Lineup | None, BalanceInfo, int | None]:
+    ) -> tuple[Lineup, BalanceInfo, int | None]:
         """Worker thread: fetch the ratings and work out the teams for the start balance.
 
         before: {steam_id: team} as it is now. odd: the player who sits out, if that is
         known; pick_odd: there is one, but he is still to be chosen (on ratings).
         Returns ({steam_id: team} for those who play, info for the match log, the
-        player who sits out); the teams are None if there are no ratings to go on.
-        info["mode"]: "none" (no ratings), "kept" (the teams were left as they were),
-        "keep" for a repeat (the smallest change), or else the mode of ab_start_mode."""
+        player who sits out). Without an answer from qlstats it works with what is known.
+        info["mode"]: "kept" (the teams were left as they were), "keep" for a repeat (the smallest change), or else the mode of ab_start_mode."""
         # A repeat comes moments after the last lookup: then only players without a fresh rating are looked up.
-        ok = self.ab_fetch_ratings(list(before), gt, timeout=START_FETCH_TIMEOUT, refresh=not repeat)
+        ok = self.ab_fetch_in_time(list(before), gt, refresh=not repeat)
         info: BalanceInfo = {
-            "mode": "none", "reason": "no ratings", "ratings_ok": ok, "moved": [], "specced": None,
+            "mode": "", "reason": "", "ratings_ok": ok, "moved": [], "specced": None,
+            "guessed": 0 if ok else sum((s, gt) not in self.ab_ratings for s in before),
         }
-        if not ok and not all(self.ab_has_fresh_rating(s, gt) for s in before):
-            return None, info, odd
 
         if pick_odd:
             odd = self.ab_choose_odd(list(before), gt)
@@ -1481,16 +1485,18 @@ class mybalance(iouonegirlPlugin):
             if window is not self.round_window or self.prevent or not change or not self.ab_enabled():
                 return
             red, blue = list(teams["red"]), list(teams["blue"])
-            if not self.ab_fetch_ratings([p.steam_id for p in red + blue], self.game.type_short, timeout=2):
-                return                      # no rating for a newcomer yet: look again next round
+            ok = self.ab_fetch_ratings([p.steam_id for p in red + blue], self.game.type_short, timeout=2)
+            if not ok and self.ab_swap_failed is not change:
+                self.ab_swap_failed = change
+                return                      # no rating for a newcomer yet: look again next round, then go without
             if window is not self.round_window or change is not self.ab_dirty:
                 return
-            swap = self.ab_swap_plan(red, blue)
+            swap = self.ab_swap_plan(red, blue, need_fresh=ok)
             self.run_in_frame("swap", self.apply_swap, epoch, window, change, red + blue, swap)
         except Exception:
             self.logger.exception("Swap check failed")
 
-    def ab_swap_plan(self, red, blue, skip=()):
+    def ab_swap_plan(self, red, blue, skip=(), need_fresh=True):
         """The numbers are even, but did the comings and goings leave one team clearly
         stronger? Returns the one swap that fixes it best as (red player, blue player),
         or None if none is called for.
@@ -1498,14 +1504,17 @@ class mybalance(iouonegirlPlugin):
         Only after a player has left or joined mid-match, only when the average ratings
         differ by more than qlx_mybalance_swap_gap, and never a player who was already
         moved across during this match. The gap comes first; among swaps that are about
-        as good, one that keeps the two best players apart is taken, then low scores."""
+        as good, one that keeps the two best players apart is taken, then low scores.
+
+        need_fresh: no swap while a rating is still being looked up. Without it a player
+        we have no rating for counts as the default."""
         limit = self.cvar_int("qlx_mybalance_swap_gap")
         gt = self.game.type_short
         if limit <= 0 or not self.ab_dirty or not self.ab_enabled() or gt not in ROUND_GAMETYPES:
             return None
         if len(red) != len(blue) or len(red) < 2:
             return None
-        if not all(self.ab_has_fresh_rating(p.steam_id, gt) for p in red + blue):
+        if need_fresh and not all(self.ab_has_fresh_rating(p.steam_id, gt) for p in red + blue):
             return None
 
         def rating(p):
@@ -1744,6 +1753,25 @@ class mybalance(iouonegirlPlugin):
         if self.game.state == "countdown":
             self.ab_start_balance()
 
+    def ab_fetch_in_time(self, steam_ids, gt, refresh):
+        """ab_fetch_ratings for the countdown: gives up after START_FETCH_TIMEOUT whatever
+        happens. The timeout of a request does not cover the name lookup, and starts anew
+        for every address and every piece of the answer."""
+        result = []
+
+        def work():
+            try:
+                result.append(self.ab_fetch_ratings(steam_ids, gt, START_FETCH_TIMEOUT, refresh))
+            except Exception:
+                self.logger.exception("Could not fetch ratings for the start balance")
+
+        worker = threading.Thread(target=work, daemon=True)
+        worker.start()
+        worker.join(START_FETCH_TIMEOUT)
+        if worker.is_alive():
+            self.ab_lookup_after = time.monotonic() + LOOKUP_PAUSE
+        return result == [True]
+
     def ab_fetch_ratings(self, steam_ids, gt, timeout=REQUEST_TIMEOUT, refresh=False):
         """Look up at qlstats the players we have no fresh rating for (refresh: all of
         them) and cache the answer. It waits for qlstats, so it is for worker threads
@@ -1765,9 +1793,12 @@ class mybalance(iouonegirlPlugin):
             steam_ids = [sid for sid in steam_ids if sid not in known]
             if not steam_ids:
                 return True
+        if time.monotonic() < self.ab_lookup_after:
+            return False
         try:
             ratings = self.lookup(steam_ids, gt, api, timeout, skip_untracked=True)
         except LOOKUP_ERRORS as exc:
+            self.ab_lookup_after = time.monotonic() + LOOKUP_PAUSE
             self.echo(f"rating lookup failed: {exc}")
             return False
 
