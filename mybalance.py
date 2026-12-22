@@ -152,7 +152,7 @@
 #          the next round start, if a swap brings the averages at least 10 closer.
 #          CA and FT only. One swap per change, and never a player who was already
 #          moved across during the match. "0" = never swap)
-# - set qlx_mybalance_join_window "120"
+# - set qlx_mybalance_join_window "300"
 #       ^ (seconds. A player who has to wait for a spot is put in automatically only
 #          if he asked to join, or was put in spec by the plugin, within this time.
 #          After that he gets a private "press join" message instead, so nobody who
@@ -210,7 +210,7 @@ CVAR_DEFAULTS = {
     "qlx_mybalance_last_pool": "3",
     "qlx_mybalance_log": "1",
     "qlx_mybalance_swap_gap": "30",
-    "qlx_mybalance_join_window": "120",
+    "qlx_mybalance_join_window": "300",
 }
 
 # What happens to the odd player when the teams are uneven mid-match: "spec", "slay"
@@ -1749,13 +1749,22 @@ class mybalance(iouonegirlPlugin):
         them) and cache the answer. It waits for qlstats, so it is for worker threads
         only. Returns False if there was no usable answer.
 
-        A rating set with !setrating comes first; a player without rated games gets
-        the default rating."""
+        A rating set with !setrating comes first and needs no lookup, so it also works
+        when qlstats is down; a player without rated games gets the default rating."""
         if not refresh:
             steam_ids = [sid for sid in steam_ids if not self.ab_has_fresh_rating(sid, gt)]
         if not steam_ids:
             return True
         api = self.get_cvar("qlx_balanceApi")
+        local = [sid for sid in steam_ids if self.local_rating(sid, gt) is not None]
+        if local:
+            # Only the number of games is taken from here: the store puts in the local rating.
+            known = {sid: self.ab_ratings.get((sid, gt), (0, 0, 0))[:2] for sid in local}
+            if not self.ab_store_ratings(local, gt, api, known):
+                return False
+            steam_ids = [sid for sid in steam_ids if sid not in known]
+            if not steam_ids:
+                return True
         try:
             ratings = self.lookup(steam_ids, gt, api, timeout, skip_untracked=True)
         except LOOKUP_ERRORS as exc:

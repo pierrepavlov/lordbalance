@@ -420,6 +420,34 @@ class Teams(unittest.TestCase):
 
         self.assertLessEqual(gap(chosen), min(map(gap, players[:3])) + plugin.LEVEL_TOLERANCE)
 
+    def start_without_qlstats(self, local):
+        """A lopsided 2v2 countdown with qlstats down; the first `local` players have a local rating."""
+        m, people = start(red=[0, 0], blue=[0, 0], phase="countdown")
+        m.ab_ratings.clear()
+        for p, rating in list(zip(people, (1800, 1700, 900, 800)))[:local]:
+            m.db[plugin.RATING_KEY.format(p.steam_id, "ca")] = rating
+        asked = []
+
+        def down(ids, *args, **kwargs):
+            asked.extend(ids)
+            raise plugin.requests.RequestException("down")
+
+        m.lookup = down
+        m.ab_start_balance()
+        drain()
+        return people, asked
+
+    def test_local_ratings_balance_the_teams_without_qlstats(self):
+        people, asked = self.start_without_qlstats(local=4)
+        self.assertEqual(asked, [])
+        self.assertNotEqual(people[0].team, people[1].team)
+        self.assertEqual([p.team for p in people].count("red"), 2)
+
+    def test_only_players_without_a_local_rating_are_looked_up(self):
+        people, asked = self.start_without_qlstats(local=3)
+        self.assertEqual(asked, [people[3].steam_id])
+        self.assertEqual([p.team for p in people], ["red", "red", "blue", "blue"])
+
     def test_local_rating_change_rechecks_warmup_teams(self):
         m, (p, q, _r, _s) = start([1600, 900], [1500, 1000], phase="warmup")
         m.cmd_autobalance(None, ["!autobalance", "now"], m)
