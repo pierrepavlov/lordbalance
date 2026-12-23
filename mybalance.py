@@ -565,6 +565,7 @@ class mybalance(iouonegirlPlugin):
         self.ab_epoch = object()    # replaced when a match ends or the map changes: stops passes of the old match
 
         self.balance_lock = threading.Lock()    # only one uneven-teams pass may move players at a time
+        self.pass_again = False     # a pass was left out while another held balance_lock
         # ab_ratings is filled by lookup threads; the lock also lets !elotype throw
         # away the answers that are still on their way.
         self.ratings_lock = threading.Lock()
@@ -1376,6 +1377,9 @@ class mybalance(iouonegirlPlugin):
         picked. Started at a round countdown (window: that countdown's round_window)
         it ends, once the numbers are even and nobody was left out of the count to get
         there, with the check for a rating swap. Without a window it runs at once.
+
+        One pass at a time: a pass that finds another under way leaves it to that one,
+        which then runs once more on the teams as they are by then.
         """
         epoch = self.ab_epoch
         if window is not None:
@@ -1385,8 +1389,10 @@ class mybalance(iouonegirlPlugin):
             time.sleep(max(self.get_cvar(delay_cvar, int) / 1000 - 0.8, 0))
             if window is not self.round_window:
                 return
+        self.pass_again = True      # set first, so that a pass that is just finishing sees it
         if not self.balance_lock.acquire(False):
             return
+        self.pass_again = False     # this pass sees the teams as they are now
         try:
             excluded_ids = set()    # not counted: the odd player we leave alone ("ignore") or have slain
             handled_ids = set()     # acted on in this pass: being offered one of them again means no progress
@@ -1439,8 +1445,18 @@ class mybalance(iouonegirlPlugin):
                 return
         finally:
             self.balance_lock.release()
+            if self.pass_again:
+                self.pass_again = False
+                self.balance_again()
         # A slow rating lookup must not block the headcount check at round start.
         self.ab_swap(epoch, window, teams)
+
+    @minqlx.next_frame
+    def balance_again(self):
+        """A pass was left out while another ran: a waiting player takes a spot that came
+        free meanwhile (that is not done during a pass), then a new pass runs."""
+        self.ab_fill_spots()
+        self.uneven_teams_pass()
 
     def apply_team_action(self, epoch, teams, last, action, target, handled=()):
         """Main thread: carry out what the uneven-teams pass chose for `last`, unless
@@ -1536,7 +1552,7 @@ class mybalance(iouonegirlPlugin):
             return None
         bigger_team = red if len(red) > len(blue) else blue
         if self.game.red_score + self.game.blue_score >= 1:
-            return min(bigger_team, key=lambda p: (p.stats.score, -self.ab_join_time(p), p.steam_id))
+            return min(bigger_team, key=lambda p: (self.score_of(p), -self.ab_join_time(p), p.steam_id))
         last = max(bigger_team, key=lambda p: (self.ab_join_time(p), p.steam_id))
         # Nobody was seen joining (plugin loaded with the players in): nobody is picked, and
         # the teams stay uneven until there is a score to go by.
@@ -1579,7 +1595,7 @@ class mybalance(iouonegirlPlugin):
 
         played = (self.game.red_score + self.game.blue_score) >= 1
         if played:
-            ranked = sorted(source, key=lambda p: (p.stats.score, -self.ab_join_time(p), p.steam_id))
+            ranked = sorted(source, key=lambda p: (self.score_of(p), -self.ab_join_time(p), p.steam_id))
         else:
             ranked = sorted(source, key=lambda p: (-self.ab_join_time(p), p.steam_id))
 
@@ -1604,6 +1620,13 @@ class mybalance(iouonegirlPlugin):
         playing when the plugin was first loaded, so he joined before everyone we did see.
         Switching between red and blue does not change it."""
         return self.ab_teamjoin.get(player.steam_id, 0)
+
+    @staticmethod
+    def score_of(player):
+        """His score. minqlx reads it live, so a worker thread still holding a player
+        who has just left gets no stats: he counts as 0."""
+        stats = player.stats
+        return stats.score if stats else 0
 
     def ab_trailing(self):
         """The team that is behind on score, or None when it is level."""
@@ -1763,7 +1786,7 @@ class mybalance(iouonegirlPlugin):
             return None
         best = min(options, key=lambda o: o.value)
         close = [o for o in options if o.value <= best.value + LEVEL_TOLERANCE]
-        pick = min(close, key=lambda o: (o.together, o.red.stats.score + o.blue.stats.score, o.value))
+        pick = min(close, key=lambda o: (o.together, self.score_of(o.red) + self.score_of(o.blue), o.value))
         return pick.red, pick.blue
 
     def apply_swap(self, epoch, window, change, players, swap):

@@ -505,6 +505,31 @@ class LateEventsAndRaces(unittest.TestCase):
         drain()
         self.assertEqual(waiting.team, "red")
 
+    def test_a_player_who_left_during_a_pass_counts_as_no_score(self):
+        m, (gone, _r, _b) = start([1000, 1000], [1000])
+        m.game.red_score = 1
+        gone.stats = None   # he has just left: the pass still holds his Player
+        self.assertIsNotNone(m.pick_last(m.teams()))
+
+    def test_a_pass_left_out_while_another_ran_runs_after_it(self):
+        m, (_a, _b, c) = start([1000, 1000], [1000], gt="ctf")
+        m.last_action = "slay"
+
+        def slay_then_leave(what, fn, *args):
+            done = fn(*args)
+            if c.steam_id in m.people:  # c leaves: his pass starts while this one runs
+                m.handle_player_disconnect(c, "quit")
+                del m.people[c.steam_id]
+                while frames:
+                    frames.popleft()()
+                jobs.pop()()
+            return done
+
+        m.run_in_frame = slay_then_leave
+        m.uneven_teams_pass()
+        drain()
+        self.assertEqual(len(m.teams()["red"]), len(m.teams()["blue"]))
+
 
 class UnevenCountdown(unittest.TestCase):
     def test_team_change_that_evens_the_teams_cancels_the_check(self):
