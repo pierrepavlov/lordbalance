@@ -656,13 +656,24 @@ class UnevenCountdown(unittest.TestCase):
 
 
 class JoinsAndSwitches(unittest.TestCase):
+    def test_the_chat_hears_nothing_of_a_player_who_got_in_at_once(self):
+        m, (_r, _b, first, second) = start([1000], [1000], [1000, 1000])
+        m.handle_team_switch_attempt(first, "spectator", "any")
+        m.handle_team_switch_attempt(second, "spectator", "any")
+        drain()
+        trigger(plugin.ANNOUNCE_WAIT)
+        self.assertEqual({first.team, second.team}, {"red", "blue"})
+        self.assertFalse(m.msgs)
+
     def test_the_chat_hears_once_that_a_player_waits_to_join(self):
         m, (_r, _b, waiting) = start([1000], [1000], [1000])
         m.handle_team_switch_attempt(waiting, "spectator", "any")
+        m.handle_team_switch_attempt(waiting, "spectator", "any")   # presses again
+        drain()
+        self.assertEqual([d for d, _fn in timers], [plugin.ANNOUNCE_WAIT])
+        trigger(plugin.ANNOUNCE_WAIT)
         self.assertEqual(m.msgs, [f"^7{waiting.name}^7 is waiting to join: "
                                   "when one more player presses join, both get in."])
-        m.handle_team_switch_attempt(waiting, "spectator", "any")   # presses again
-        self.assertEqual(len(m.msgs), 1)
         self.assertIn(("tell", "^7Teams are even: you are first in line and join when one more player does."),
                       waiting.actions)
 
@@ -1046,7 +1057,6 @@ class WaitingLineFills(unittest.TestCase):
         m, ps = start([1000] * 4, [1000] * 4, [1000])
         m.run_in_frame = lambda what, fn, *args: fn(*args)
         m.handle_team_switch_attempt(ps[8], "spectator", "any")
-        m.msgs.clear()              # that he waits
         m.handle_round_countdown(2)
         ps[0].team = "spectator"    # his team_switch only comes after the pass
         drain()

@@ -278,6 +278,7 @@ LOOKUP_PAUSE = 10        # seconds without new batch lookups after a failed one,
 RECHECK_DELAY = 0.3      # seconds to wait after a player joins or leaves during the countdown
 WAIT_KEEP = 1800         # seconds a player who asked to join keeps his place in line
 PROMPT_EVERY = 30        # seconds between two "press join" messages to the same player
+ANNOUNCE_WAIT = 3        # seconds a player waits to join before the chat hears of it
 SWAP_MIN_GAIN = 10       # no mid-match swap unless the best one brings the average ratings this much closer
 PASS_STEPS = 24          # steps before an uneven-teams pass gives up (players switching by hand can keep it going)
 STEP_PAUSE = 0.05        # seconds between two steps of that pass
@@ -1899,13 +1900,23 @@ class mybalance(iouonegirlPlugin):
             self.ab_wait_add(player)
             self.ab_cache_ratings([player.steam_id])
             player.tell("^7Teams are even: you are first in line and join when one more player does.")
-            if not known:   # so that other spectators know one more press gets two in
-                self.msg(f"^7{player.name}^7 is waiting to join: when one more player presses join, both get in.")
+            if not known:
+                minqlx.delay(ANNOUNCE_WAIT)(self.ab_announce_wait)(player.steam_id)
             self.ab_wait_prompt([w for w in stale if w.steam_id != player.steam_id],
                                 "A player wants to join: press join to get in.")
             return minqlx.RET_STOP_ALL
         self.ab_pair_in(others[0], player, teams)
         return minqlx.RET_STOP_ALL
+
+    def ab_announce_wait(self, sid):
+        """A while after he began to wait: if he still does, the chat hears of it, so that
+        other spectators know one more press of join gets two in. Not at once: when many
+        join together, as a countdown begins, the second one mostly comes within a second."""
+        if self.game is None or not self.ab_wait_active():  # the next map is loading, or the line is not in use
+            return
+        for p in self.ab_wait_list()[0]:
+            if p.steam_id == sid:
+                self.msg(f"^7{p.name}^7 is waiting to join: when one more player presses join, both get in.")
 
     def ab_wait_active(self):
         """Do the teams have to stay even right now? (locked for the start, or match running)"""
