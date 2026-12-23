@@ -659,6 +659,14 @@ class JoinsAndSwitches(unittest.TestCase):
         self.assertFalse(m.msgs)
         self.assertFalse(timers)
 
+    def test_no_uneven_line_while_a_pass_is_under_way(self):
+        m, (_r1, _r2, b1, _b2) = start([1000, 1000], [1000, 1000], gt="ctf")
+        b1.team = "spectator"   # the pass's own spec, its team_switch arriving mid-pass
+        with m.balance_lock:
+            m.handle_team_switch(b1, "blue", "spectator")
+        self.assertFalse(m.msgs)
+        self.assertIsNotNone(m.uneven_job)  # the check still runs
+
     def test_stale_waiting_player_is_not_called_to_the_spot_a_joiner_takes(self):
         m, (_r1, _r2, _b, stale, joiner) = start([1000, 1000], [1000], [1000, 1000])
         m.ab_waiting = [(stale.steam_id, time.time() - 600)]  # asked before the join window

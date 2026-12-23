@@ -1347,7 +1347,8 @@ class mybalance(iouonegirlPlugin):
     def start_uneven_check(self, player, new):
         """CTF and TDM, after a team switch: uneven teams get qlx_mybalance_uneven_time
         seconds to sort themselves out, then the uneven-teams pass runs. The chat hears of
-        it once: not again for each switch while a check is pending."""
+        it once: not again for each switch while a check is pending, and not while a pass
+        is under way (the switch is its own spec, and its next step evens the teams)."""
         pending = self.uneven_job is not None
         self.uneven_job = None
         teams = self.teams()
@@ -1355,7 +1356,7 @@ class mybalance(iouonegirlPlugin):
         if not diff or (abs(diff) == 1 and self.odd_action() == "ignore"):
             return
         delay = max(0, self.cvar_int("qlx_mybalance_uneven_time"))
-        if not pending:
+        if not pending and not self.balance_lock.locked():
             self.msg(f"^7Uneven teams. Checking again in ^6{delay}^7 seconds.")
         job = self.uneven_job = object()
         bigger = "red" if diff > 0 else "blue"
