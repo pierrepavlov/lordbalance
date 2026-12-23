@@ -941,5 +941,24 @@ class Swap(unittest.TestCase):
         self.assertEqual(m.msgs, [f"^6Next round^7: slay {players[4].name}^7."])
 
 
+class RatingUpkeep(unittest.TestCase):
+    def test_slow_qlstats_does_not_hold_up_the_announced_swap(self):
+        m, ps = start([1600, 1500], [1000, 0])
+        del m.ab_ratings[ps[3].steam_id, "ca"]
+        m.ab_dirty = object()
+        m.run_in_frame = lambda what, action, *args: action(*args)
+
+        def slow_failure(ids, *args, **kwargs):
+            m.handle_round_start(m.ab_round)    # qlstats gives up only after the round has started
+            raise plugin.requests.RequestException("timeout")
+
+        m.lookup = slow_failure
+        for round_number in (2, 3):
+            m.ab_lookup_after = 0   # a round lasts longer than LOOKUP_PAUSE
+            m.handle_round_countdown(round_number)
+            drain()
+        self.assertEqual(ps[0].team, "blue")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

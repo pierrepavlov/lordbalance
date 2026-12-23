@@ -1583,11 +1583,11 @@ class mybalance(iouonegirlPlugin):
             # Ratings do not change during a match (qlstats updates them when one ends), so only
             # players without any are looked up: a newcomer whose lookup when he joined has not
             # come back, or a player who counted as the default at the start while qlstats was down.
+            # Only once per change: a slow answer would come after the round start every round.
             missing = [p.steam_id for p in red + blue if (p.steam_id, gt) not in self.ab_ratings]
-            ok = self.ab_fetch_ratings(missing, gt, timeout=2)
-            if not ok and self.ab_swap_failed is not change:
+            if self.ab_swap_failed is not change and not self.ab_fetch_ratings(missing, gt, timeout=2):
                 self.ab_swap_failed = change
-                return                      # still a rating missing: look again next round, then go without
+                return                      # still a rating missing: wait a round, then go on with the default
             if window is not self.round_window or change is not self.ab_dirty:
                 return
             swap = self.ab_swap_plan(red, blue)
