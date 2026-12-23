@@ -1591,7 +1591,8 @@ class mybalance(iouonegirlPlugin):
             if not joined and self.odd_action() == "spec":
                 joined = [p for p in other if p.steam_id in self.ab_newcomers]
             if joined:
-                return max(joined, key=lambda p: self.ab_newcomers[p.steam_id])
+                # get: on the pass's thread the main thread can drop one of them meanwhile.
+                return max(joined, key=lambda p: self.ab_newcomers.get(p.steam_id, 0))
 
         played = (self.game.red_score + self.game.blue_score) >= 1
         if played:

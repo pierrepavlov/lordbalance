@@ -530,6 +530,15 @@ class LateEventsAndRaces(unittest.TestCase):
         drain()
         self.assertEqual(len(m.teams()["red"]), len(m.teams()["blue"]))
 
+    def test_a_newcomer_dropped_while_the_pass_picks_does_not_stop_it(self):
+        class Racy(dict):
+            def __contains__(self, sid):    # the main thread drops him right after this test
+                return self.pop(sid, None) is not None
+
+        m, (_r, newcomer, _b) = start([1000, 1000], [1000])
+        m.ab_newcomers = Racy({newcomer.steam_id: 1.0})
+        self.assertIsNotNone(m.pick_last(m.teams()))
+
 
 class UnevenCountdown(unittest.TestCase):
     def test_team_change_that_evens_the_teams_cancels_the_check(self):
