@@ -1414,10 +1414,13 @@ class mybalance(iouonegirlPlugin):
         else:
             self.ab_drop_suggestion()
             player.put(target)
-            if action == "spec":    # first in line when a spot opens or another player joins
+            if action == "spec":
                 self.ab_specced.add(player.steam_id)
-                self.ab_wait_add(player, front=True)
-                player.tell("^7Uneven teams: you wait in spec and join when one more player does.")
+                if self.ab_wait_active():   # first in line when a spot opens or another player joins
+                    self.ab_wait_add(player, front=True)
+                    player.tell("^7Uneven teams: you wait in spec and join when one more player does.")
+                else:
+                    player.tell("^7You were moved to spec to even the teams.")
         self.note_team_action(player, action, source, target)
         return True
 

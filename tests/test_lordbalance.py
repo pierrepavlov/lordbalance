@@ -824,6 +824,13 @@ class RoundActions(unittest.TestCase):
         self.assertEqual(m.msgs, [f"^6Next round^7: spec {ps[0].name}^7."])
         self.assertEqual([p.team for p in ps], ["spectator"] + ["red"] * 4 + ["blue"] * 2)
 
+    def test_spec_without_a_waiting_line_promises_no_spot(self):
+        m, ps = start([1000, 1000], [1000])
+        m.cv["qlx_mybalance_autobalance"] = "0"
+        m.apply_team_action(m.ab_epoch, m.teams(), ps[1], "spec", "spectator")
+        self.assertEqual(ps[1].actions[-1], ("tell", "^7You were moved to spec to even the teams."))
+        self.assertFalse(m.ab_waiting)
+
 
 class Swap(unittest.TestCase):
     def test_swap_uses_the_default_after_one_round_without_qlstats(self):
