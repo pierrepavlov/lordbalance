@@ -677,8 +677,9 @@ class mybalance(iouonegirlPlugin):
         self.uneven_teams_pass(window=self.round_window)
 
     def announce_round_actions(self, round_number, teams):
-        """Say in one chat line what the uneven-teams pass is about to do. A forecast:
-        the pass itself decides again, just before the round starts."""
+        """Say in one chat line what the uneven-teams pass is about to do. A forecast on
+        the ratings we have, old ones too: the pass looks those up again and decides
+        anew just before the round starts."""
         red, blue = len(teams["red"]), len(teams["blue"])
         moves, odd = divmod(abs(red - blue), 2)     # players to move across; one too many?
         last = self.pick_last(teams)    # the player the first action is expected to hit
@@ -1491,12 +1492,12 @@ class mybalance(iouonegirlPlugin):
                 return                      # no rating for a newcomer yet: look again next round, then go without
             if window is not self.round_window or change is not self.ab_dirty:
                 return
-            swap = self.ab_swap_plan(red, blue, need_fresh=ok)
+            swap = self.ab_swap_plan(red, blue)
             self.run_in_frame("swap", self.apply_swap, epoch, window, change, red + blue, swap)
         except Exception:
             self.logger.exception("Swap check failed")
 
-    def ab_swap_plan(self, red, blue, skip=(), need_fresh=True):
+    def ab_swap_plan(self, red, blue, skip=()):
         """The numbers are even, but did the comings and goings leave one team clearly
         stronger? Returns the one swap that fixes it best as (red player, blue player),
         or None if none is called for.
@@ -1505,16 +1506,12 @@ class mybalance(iouonegirlPlugin):
         differ by more than qlx_mybalance_swap_gap, and never a player who was already
         moved across during this match. The gap comes first; among swaps that are about
         as good, one that keeps the two best players apart is taken, then low scores.
-
-        need_fresh: no swap while a rating is still being looked up. Without it a player
-        we have no rating for counts as the default."""
+        A player we have no rating for counts as the default."""
         limit = self.cvar_int("qlx_mybalance_swap_gap")
         gt = self.game.type_short
         if limit <= 0 or not self.ab_dirty or not self.ab_enabled() or gt not in ROUND_GAMETYPES:
             return None
         if len(red) != len(blue) or len(red) < 2:
-            return None
-        if need_fresh and not all(self.ab_has_fresh_rating(p.steam_id, gt) for p in red + blue):
             return None
 
         def rating(p):

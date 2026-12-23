@@ -771,6 +771,14 @@ class Swap(unittest.TestCase):
         drain()
         self.assertEqual([p.team for p in ps], ["blue", "red", "red", "blue", "spectator"])
 
+    def test_old_ratings_still_announce_the_swap(self):
+        m, _ps = self.newcomer_on_red()
+        for key, (rating, games, _) in list(m.ab_ratings.items()):
+            m.ab_ratings[key] = (rating, games, 0)     # looked up long ago
+        m.msgs.clear()
+        m.announce_round_actions(2, m.teams())
+        self.assertIn("swap", m.msgs[0])
+
     def test_slay_announces_no_swap(self):
         m, players = self.newcomer_on_red()
         m.last_action = "slay"
