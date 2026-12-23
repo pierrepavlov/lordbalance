@@ -338,6 +338,14 @@ class MatchHistory(unittest.TestCase):
         self.assertEqual(record["events"][0]["type"], "disconnect")
         self.assertEqual(record["ratings"][str(leaver.steam_id)]["rating"], 1600)
 
+    def test_events_before_the_late_game_start_count_from_the_start(self):
+        m, ps = start([1000, 900], [1000])
+        m.ab_log["t0"] = time.time() - 100     # the previous match ended long ago
+        m.ab_note_event(ps[1], "disconnect", "red")
+        m.handle_game_start({})
+        m.ab_note_event(ps[2], "switch", "spectator", "blue")
+        self.assertEqual([e["t"] for e in m.ab_log["events"]], [0, 0])
+
     def test_match_log_names_the_odd_player_by_steam_id_text(self):
         m, (_, low, _) = start([1200, 1000], [1100], phase="countdown")
         m.handle_game_countdown()

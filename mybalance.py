@@ -725,6 +725,8 @@ class mybalance(iouonegirlPlugin):
         self.ab_pending = None
         self.ab_job = None
         self.game_active = True
+        for event in self.ab_log["events"]:     # logged since the real start, before this late hook
+            event["t"] = 0
         self.ab_log["t0"] = time.time()
         if self.game.type_short in UNEVEN_TIMER_GAMETYPES:
             self.uneven_teams_pass()
