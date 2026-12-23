@@ -618,6 +618,7 @@ class mybalance(iouonegirlPlugin):
         for sid in [s for s in self.checks if s not in here]:
             self.clear_check(sid, disconnected=True)
         self.recheck_ratings([s for s in self.checks if s not in self.restricted])
+        self.release_eligible_players()     # the limits are the cvars again: a temporary !elomin or !elomax is gone
         for sid in self.restricted:
             player = self.player(sid)
             if player.team in ("red", "blue", "free"):
@@ -2140,6 +2141,7 @@ class mybalance(iouonegirlPlugin):
         self.drop_balance_rating(sid, gt)
         self.ab_ratings_changed(sid)
         self.ab_cache_ratings([sid])
+        self.release_eligible_players()
         channel.reply(f"{name}'s locally set {gt.upper()} rating has been deleted.")
         return minqlx.RET_STOP
 
@@ -2444,7 +2446,8 @@ class mybalance(iouonegirlPlugin):
                      "allowed to spec.")
 
     def release_eligible_players(self):
-        """Let players who may only spectate play again if the limits (or a !setrating) now allow it."""
+        """Let players who may only spectate play again if the limits (or a !setrating or
+        !remrating) now allow it."""
         for sid in list(self.restricted):
             current, check = self.player(sid), self.checks[sid]
             # not current: refused at connect after our check (e.g. by a ban), so no disconnect came

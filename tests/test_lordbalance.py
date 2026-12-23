@@ -64,6 +64,20 @@ class RatingsAndVotes(unittest.TestCase):
         RatingUpkeep.reload(m)
         self.assertEqual(p.team, "spectator")
 
+    def test_restriction_ends_when_remrating_or_a_reload_brings_him_inside_the_limits(self):
+        m, (p, q) = start(spec=[1400, 1400], phase="warmup")
+        m.db[plugin.RATING_KEY.format(p.steam_id, "ca")] = 1700
+        m.handle_player_connect(p)
+        drain()
+        m.cmd_remrating(None, ["!remrating", str(p.steam_id)], m)
+        self.assertNotIn(p.steam_id, m.restricted)
+        m.cmd_max_elo(None, ["!elomax", "1300"], m)    # until the next reload
+        m.handle_player_connect(q)
+        drain()
+        self.assertIn(q.steam_id, m.restricted)
+        m = RatingUpkeep.reload(m)
+        self.assertNotIn(q.steam_id, m.restricted)
+
 
 class Eligibility(unittest.TestCase):
     def test_limit_commands_change_only_the_temporary_limits(self):
