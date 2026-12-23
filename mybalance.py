@@ -535,7 +535,11 @@ class mybalance(iouonegirlPlugin):
         except (ValueError, TypeError) as exc:
             self.logger.warning("Invalid qlx_mybalance_elo_bump_regs: %s", exc)
 
-        self.game_active = self.game.state in ("countdown", "in_progress")    # see match_running
+        # See match_running. The state reads "in_progress" through the intermission too: a
+        # match at its score limit is over (a "!reload mybalance" just after it ended). In a
+        # countdown the score can still be the last match's.
+        state = self.game.state
+        self.game_active = state == "countdown" or (state == "in_progress" and not self.score_limit_reached())
         # Handed over by the instance before a "!reload mybalance" (handle_unload). What
         # belongs to a match only counts while one is under way, like ab_newcomers below.
         kept = self.ab_kept("reload")

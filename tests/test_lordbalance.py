@@ -1345,6 +1345,16 @@ class RatingUpkeep(unittest.TestCase):
         new.lookup = m.lookup
         return new
 
+    def test_a_reload_after_the_match_ended_does_not_treat_it_as_running(self):
+        m, (_r, _b, joiner) = start([1000], [1000], [1000])
+        m.game.blue_score = m.game.roundlimit   # the intermission: the state still reads in_progress
+        m.handle_game_end(game_end(0, m.game.roundlimit))
+        new = self.reload(m)
+        self.assertFalse(new.match_running())
+        self.assertIsNone(new.handle_team_switch_attempt(joiner, "spectator", "any"))   # joins freely
+        new.game.state = "countdown"            # the next match, the score still the last one's
+        self.assertTrue(self.reload(new).game_active)
+
     def test_slow_qlstats_does_not_hold_up_the_announced_swap(self):
         m, ps = start([1600, 1500], [1000, 0])
         del m.ab_ratings[ps[3].steam_id, "ca"]
