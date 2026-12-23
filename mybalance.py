@@ -111,6 +111,9 @@
 # The plugin itself moves nobody unless a player leaves or joins. Then the
 # last player to join the larger team during the match sits out before anyone
 # who started the match, regardless of score or how many rounds have passed.
+# With !last spec nobody who started the match sits out while a newcomer plays
+# on: if only the smaller team has newcomers, its last one sits out and one
+# player is moved across.
 # Uneven teams are evened in CA and FT just before a round starts, in CTF and TDM
 # qlx_mybalance_uneven_time seconds after a team switch (at once after a
 # disconnect), and in DOM not at all: there only the waiting line evens them.
@@ -160,7 +163,7 @@
 #         (both margins are for CA and FT. The other gametypes use 20% and 33% of
 #          the total score instead)
 # - set qlx_mybalance_last_pool "3"
-#       ^ (when no mid-match joiner is on the larger team: choose among this many of the
+#       ^ (when no mid-match joiner sits out: choose among this many of the
 #          lowest scoring players on the bigger team. "1" = always the lowest score)
 # - set qlx_mybalance_swap_gap "30"
 #       ^ (mid-match, after a player has left or joined: if the numbers are even but
@@ -1513,8 +1516,12 @@ class mybalance(iouonegirlPlugin):
 
         # A later joiner on the larger team gives up the spot first, even
         # after several rounds. Scores and ratings cannot override join order.
+        # With "spec" one on the smaller team goes before a starter; the pass
+        # then moves a player across.
         if abs(diff) % 2:
             joined = [p for p in source if p.steam_id in self.ab_newcomers]
+            if not joined and self.odd_action() == "spec":
+                joined = [p for p in other if p.steam_id in self.ab_newcomers]
             if joined:
                 return max(joined, key=lambda p: self.ab_newcomers[p.steam_id])
 
@@ -1676,8 +1683,8 @@ class mybalance(iouonegirlPlugin):
             return None
         trailing = self.ab_trailing()
         red_ids = {p.steam_id for p in red}
-        # A swap that puts both members of a newly joined pair on one side
-        # would bench an original player if one of the pair left afterwards.
+        # A swap that puts both members of a newly joined pair on one side would cost an
+        # original player his spot, or his team, if one of the pair left afterwards.
         new_red = {p.steam_id for p in red if p.steam_id in self.ab_newcomers}
         new_blue = {p.steam_id for p in blue if p.steam_id in self.ab_newcomers}
         best_two = {p.steam_id for p in sorted(red + blue, key=lambda p: (-rating(p), p.steam_id))[:2]}

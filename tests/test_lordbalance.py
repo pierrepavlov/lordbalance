@@ -831,6 +831,17 @@ class RoundActions(unittest.TestCase):
         self.assertEqual(ps[1].actions[-1], ("tell", "^7You were moved to spec to even the teams."))
         self.assertFalse(m.ab_waiting)
 
+    def test_a_newcomer_on_the_smaller_team_sits_out_before_a_starter(self):
+        m, (r1, r2, r3, b1, newcomer) = start([1300, 1200, 1100], [1250, 1200])
+        m.game.red_score, m.game.blue_score = 3, 2
+        m.ab_newcomers[newcomer.steam_id] = time.monotonic()
+        m.run_in_frame = lambda what, fn, *args: fn(*args)
+        m.handle_round_countdown(7)
+        drain()
+        self.assertEqual(m.msgs, [f"^6Next round^7: spec {newcomer.name}^7, move {r2.name}^7 to blue."])
+        teams = [p.team for p in (r1, r2, r3, b1, newcomer)]
+        self.assertEqual(teams, ["red", "blue", "red", "blue", "spectator"])
+
 
 class Swap(unittest.TestCase):
     def test_swap_uses_the_default_after_one_round_without_qlstats(self):
