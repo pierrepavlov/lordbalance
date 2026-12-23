@@ -268,9 +268,6 @@ WAIT_KEEP = 1800         # seconds a player who asked to join keeps his place in
 PROMPT_EVERY = 30        # seconds between two "press join" messages to the same player
 ANNOUNCE_WAIT = 3        # seconds a player waits to join before the chat hears of it
 SWAP_MIN_GAIN = 10       # no mid-match swap unless the best one brings the average ratings this much closer
-PASS_STEPS = 24          # steps before an uneven-teams pass gives up (players switching by hand can keep it going)
-STEP_PAUSE = 0.05        # seconds between two steps of that pass
-FRAME_TIMEOUT = 2.0      # seconds a worker thread waits for the main thread to act
 TEAM_LABEL = {"red": "^1red", "blue": "^4blue"}
 JOIN_REQUESTS = ("red", "blue", "any", "free")    # the "team" requests that would put a spectator in a team
 
@@ -483,11 +480,12 @@ def choose_team_split(options, sids, ratings, mode, current, previous, rng=rando
 class mybalance(iouonegirlPlugin):
     """What the plugin does is described at the top of this file.
 
-    Hooks and commands run on the server's main thread. Whatever has to wait (for
-    qlstats, for the end of a countdown) runs in a @minqlx.thread worker, and a
-    worker hands everything that changes the game (moving a player, a chat or
-    console line) back to the main thread (next_frame, run_in_frame), where a move
-    is checked against the teams as they are by then.
+    Hooks and commands run on the server's main thread, and so does everything that
+    acts on the teams: what has to wait for a moment in the game is scheduled there
+    (minqlx.delay). Only what waits for qlstats or Redis runs in a @minqlx.thread
+    worker. A worker changes nothing in the game: it hands its result back to the
+    main thread (next_frame), where the start balance checks its plan against the
+    teams as they are by then.
 
     minqlx reports team switches, round ends and the start and end of a match up to
     a quarter of a second late (they come from its stats feed), while put() takes
@@ -538,7 +536,7 @@ class mybalance(iouonegirlPlugin):
         self.prevent = match.get("prevent", False)
         self.prevent_round = match.get("prevent_round")
         self.slayed_round = match.get("slayed_round")
-        self.round_window = None    # open only while the round is counting down
+        self.round_window = None    # a token while a round is counting down: its pass runs only if it still is
 
         # Rating limits
         self.kicked = {}       # steam_id -> [name, rating]: flagged by the rating check, for !elokicked
@@ -557,10 +555,7 @@ class mybalance(iouonegirlPlugin):
         self.uneven_job = None      # the pending uneven-teams check in CTF and TDM
         self.ab_job = None          # the start balance under way
         self.ab_recheck = None      # the latest "players changed during the countdown" check
-        self.ab_epoch = object()    # replaced when a match ends or the map changes: stops passes of the old match
 
-        self.balance_lock = threading.Lock()    # only one uneven-teams pass may move players at a time
-        self.pass_again = False     # a pass was left out while another held balance_lock
         # ab_ratings is filled by lookup threads; the lock also lets !elotype throw
         # away the answers that are still on their way.
         self.ratings_lock = threading.Lock()
@@ -570,7 +565,7 @@ class mybalance(iouonegirlPlugin):
         self.ab_prev_match: PreviousMatch | None = None
         self.ab_pending = None      # the start-balance job that has not reached a result yet
         self.ab_lookup_after = 0    # time.monotonic() from which qlstats may be asked for a batch again
-        self.ab_swap_failed = None  # the change (ab_dirty) whose swap check already waited a round for ratings
+        self.ab_swap_waited = None  # the change (ab_dirty) whose swap check already waited a round for ratings
         self.ab_pending_repeat = False  # ... and whether that job only adjusts teams that were already built
         # {steam_id: team} as the last start balance left the teams, until the match ends.
         # While the countdown runs, this being set also means: the teams are locked.
@@ -593,8 +588,11 @@ class mybalance(iouonegirlPlugin):
         if not self.game_active:
             self.ab_newcomers.clear()
         # Someone came or went mid-match and the swap check has not looked at it yet: a new
-        # object for each such change, so that a worker cannot clear a newer one. Else None.
+        # object for each such change (see ab_note_change and ab_swap_waited). Else None.
         self.ab_dirty = match.get("dirty")
+        # {steam_id: team} as the swap check last saw the teams. The team_switch of a player who
+        # left just before it comes after it: finding the teams like that, it is no news.
+        self.ab_checked = None
         # Put in spec by the uneven-teams pass or placed from the waiting line, team_switch
         # not seen yet: that change is already flagged in ab_dirty (or answers one there),
         # so his team_switch is no new change.
@@ -725,53 +723,45 @@ class mybalance(iouonegirlPlugin):
         # Here and not at game_start, which can come after round 1's forecast.
         if (round_number == 1 and self.ab_balanced is not None
                 and line_up(self.playing().values()) != self.ab_balanced):
-            self.ab_dirty = object()
+            self.ab_note_change()
         self.ab_round = round_number
-        self.round_window = object()
+        window = self.round_window = object()
         self.ab_fill_spots()
         teams = self.teams()
         if len(teams["red"]) + len(teams["blue"]) <= 1:
             return
         self.announce_round_actions(round_number, teams)
-        self.uneven_teams_pass(window=self.round_window)
+        # The pass comes 0.8 seconds before the round starts, so that whoever joins or
+        # leaves during the countdown counts and the move still lands in time.
+        delay_cvar = "g_freezeRoundDelay" if self.game.type_short == "ft" else "g_roundWarmupDelay"
+        minqlx.delay(max(self.get_cvar(delay_cvar, int) / 1000 - 0.8, 0))(self.round_pass)(window)
+
+    def round_pass(self, window):
+        """The uneven-teams pass of a round countdown, unless that countdown is over
+        (the round has started, or the match has ended)."""
+        if window is self.round_window:
+            self.uneven_teams_pass(swap=True)
 
     def announce_round_actions(self, round_number, teams):
-        """Say in one chat line what the uneven-teams pass is about to do. A forecast on
-        the ratings we have: the pass looks up only players without any rating and
-        decides anew just before the round starts.
-
-        The pass's steps are taken on a copy of the teams, each with the pass's own pick,
-        until the numbers are even or nobody can be picked: there the pass stops too."""
-        sim = {"red": list(teams["red"]), "blue": list(teams["blue"])}
-        left_out = set()    # slain or ignored: still on his team, but no longer counted
-        moved = []          # moved across: not swapped back
+        """Say in one chat line what the uneven-teams pass is about to do. A forecast: the
+        pass plans anew just before the round starts, on the teams and ratings as they are then."""
+        steps, after, left_out = self.plan_team_actions(teams)
         actions = []
         named = {}      # what this line says happens to whom: nobody gets a second line for just that
-        while True:
-            counted = {team: [p for p in sim[team] if p.steam_id not in left_out] for team in sim}
-            last = self.pick_last(counted)
-            if last is None:
-                break
-            diff = len(counted["red"]) - len(counted["blue"])
-            action = "move" if diff % 2 == 0 else self.odd_action()
-            if action in ("slay", "ignore"):
-                left_out.add(last.steam_id)
-                if action == "slay":
-                    actions.append(f"slay {last.name}^7")
-                    named[last.steam_id] = "slain"
-                continue
-            sim = {team: [p for p in sim[team] if p.steam_id != last.steam_id] for team in sim}
-            if action == "spec":
-                actions.append(f"spec {last.name}^7")
-                named[last.steam_id] = "to spec"
+        for player, action, target in steps:
+            if action == "slay":
+                actions.append(f"slay {player.name}^7")
+                named[player.steam_id] = "slain"
+            elif action == "spec":
+                actions.append(f"spec {player.name}^7")
+                named[player.steam_id] = "to spec"
             else:
-                target = "blue" if diff > 0 else "red"
-                sim[target].append(last)
-                moved.append(last.steam_id)
-                actions.append(f"move {last.name}^7 to {target}")
-                named[last.steam_id] = f"to {target}"
+                actions.append(f"move {player.name}^7 to {target}")
+                named[player.steam_id] = f"to {target}"
         # Even numbers end in the swap check, but not after a slay or with "ignore".
-        swap = None if self.prevent or left_out else self.ab_swap_plan(sim["red"], sim["blue"], moved)
+        # Whoever is moved across is not swapped back.
+        moved = [player.steam_id for player, action, _ in steps if action == "move"]
+        swap = None if self.prevent or left_out else self.ab_swap_plan(after["red"], after["blue"], moved)
         if swap:
             r, b = swap
             actions.append(f"swap {r.name}^7/{b.name}^7")
@@ -824,7 +814,6 @@ class mybalance(iouonegirlPlugin):
     def stop_match(self):
         """The match is over or the map changes: call off whatever is still under way for
         it, and forget the teams that were built for it."""
-        self.ab_epoch = object()
         self.round_window = None
         # Here and not when the next match starts: its round 1 can begin before game_start arrives.
         self.ab_round = 0
@@ -838,6 +827,7 @@ class mybalance(iouonegirlPlugin):
         self.ab_recheck = None
         self.ab_balanced = None
         self.ab_dirty = None
+        self.ab_checked = None
         self.ab_expected.clear()
         self.ab_waiting = []        # warmup: everyone joins freely again
         self.game_active = False
@@ -884,7 +874,7 @@ class mybalance(iouonegirlPlugin):
     def ab_spot_left(self):
         """A player has left the server, and a team with him: the teams are adjusted at once."""
         if self.match_running():
-            self.ab_dirty = object()
+            self.ab_note_change()
         self.ab_drop_suggestion()
         self.ab_roster_changed()
         # Next frame: while his disconnect hook runs he still counts as on his team.
@@ -942,9 +932,23 @@ class mybalance(iouonegirlPlugin):
         if (old in ("red", "blue")) != (team in ("red", "blue")):     # someone came or went (not a swap)
             if sid in self.ab_expected:
                 self.ab_expected.discard(sid)
-            else:
-                self.ab_dirty = object()
+            elif line_up(self.playing().values()) != self.ab_checked:   # else the swap check has seen it
+                self.ab_note_change()
         self.ab_note_event(player, "switch", team, old)
+
+    def ab_note_change(self):
+        """Someone came or went mid-match: the swap check of the next round countdown has
+        something to look at (ab_swap). That check does not wait for qlstats, so players
+        on the teams without any rating are looked up now, in the background: a newcomer
+        whose lookup when he joined has not come back, or a player who counted as the
+        default at the start while qlstats was down. The ratings we have are left
+        alone: they do not change during a match (qlstats updates them when one ends)."""
+        self.ab_dirty = object()
+        if self.ab_enabled():
+            gt = self.game.type_short
+            missing = [sid for sid in self.playing() if (sid, gt) not in self.ab_ratings]
+            if missing:
+                self.ab_cache_ratings(missing)
 
     def ab_drop_suggestion(self):
         """The standard balance plugin keeps a "!teams" suggestion until both players have
@@ -1311,8 +1315,7 @@ class mybalance(iouonegirlPlugin):
     def start_uneven_check(self, player, new):
         """CTF and TDM, after a team switch: uneven teams get qlx_mybalance_uneven_time
         seconds to sort themselves out, then the uneven-teams pass runs. The chat hears of
-        it once: not again for each switch while a check is pending, and not while a pass
-        is under way (the switch is its own spec, and its next step evens the teams)."""
+        it once: not again for each switch while a check is pending."""
         pending = self.uneven_job is not None
         self.uneven_job = None
         teams = self.teams()
@@ -1320,7 +1323,7 @@ class mybalance(iouonegirlPlugin):
         if not diff or (abs(diff) == 1 and self.odd_action() == "ignore"):
             return
         delay = max(0, self.cvar_int("qlx_mybalance_uneven_time"))
-        if not pending and not self.balance_lock.locked():
+        if not pending:
             self.msg(f"^7Uneven teams. Checking again in ^6{delay}^7 seconds.")
         job = self.uneven_job = object()
         bigger = "red" if diff > 0 else "blue"
@@ -1353,121 +1356,60 @@ class mybalance(iouonegirlPlugin):
             player.center_print(f"^7Teams are uneven. ^6{ticks // 10}^7s until check.")
         minqlx.delay(0.1)(self.hold_player)(job, ticks - 1, sid, team, pos)
 
-    @minqlx.thread
-    def uneven_teams_pass(self, window=None):
-        """The uneven-teams pass (a worker thread): make the numbers on the two teams equal again.
+    def uneven_teams_pass(self, swap=False):
+        """Make the numbers on the two teams equal again, in one go on the teams as they
+        are right now. Waiting players take free spots first; then plan_team_actions says
+        who is moved across, sits out or is slain.
 
-        One player at a time. An even difference: a player is moved across. An odd
-        one: odd_action() says what happens to the player who is over. Waiting players
-        take free spots first (see apply_team_action). Each action is
-        carried out on the main thread and waited for before the next player is
-        picked. Started at a round countdown (window: that countdown's round_window)
-        it ends, once the numbers are even and nobody was left out of the count to get
-        there, with the check for a rating swap. Without a window it runs at once.
-
-        One pass at a time: a pass that finds another under way leaves it to that one,
-        which then runs once more on the teams as they are by then.
-        """
-        epoch = self.ab_epoch
-        if window is not None:
-            # Wait until 0.8 seconds before the round starts, so that whoever joins or
-            # leaves during the countdown counts and the move still lands in time.
-            delay_cvar = "g_freezeRoundDelay" if self.game.type_short == "ft" else "g_roundWarmupDelay"
-            time.sleep(max(self.get_cvar(delay_cvar, int) / 1000 - 0.8, 0))
-            if window is not self.round_window:
-                return
-        self.pass_again = True      # set first, so that a pass that is just finishing sees it
-        if not self.balance_lock.acquire(False):
+        swap: the pass of a round countdown. Once the numbers are even, and nobody was
+        left out of the count to get there, it ends with the check for a rating swap."""
+        teams = self.teams()
+        if (not self.match_running() or self.score_limit_reached()
+                or len(teams["red"]) + len(teams["blue"]) <= 1):
             return
-        self.pass_again = False     # this pass sees the teams as they are now
-        try:
-            excluded_ids = set()    # not counted: the odd player we leave alone ("ignore") or have slain
-            handled_ids = set()     # acted on in this pass: being offered one of them again means no progress
-            stuck_diff = None       # team difference before the last move or spec
-            for _ in range(PASS_STEPS):
-                if not self.match_running() or epoch is not self.ab_epoch:
-                    return
-                teams = self.teams()
-                if len(teams["red"]) + len(teams["blue"]) <= 1 or self.score_limit_reached():
-                    return
-
-                eligible = {team: [p for p in teams[team] if p.steam_id not in excluded_ids]
-                            for team in ("red", "blue")}
-                diff = len(eligible["red"]) - len(eligible["blue"])
-                if diff == 0:
-                    if excluded_ids or window is None:
-                        return
-                    break
-                if diff == stuck_diff:
-                    self.echo("the last action had no effect, stopping this pass")
-                    return
-                last = self.pick_last(eligible)
-                if not last:
-                    return
-                if last.steam_id in handled_ids:
-                    self.echo(f"{last.name} was already handled, stopping this pass")
-                    return
-
-                # An even difference: one player moves across. An odd one: a player is over.
-                action = "move" if diff % 2 == 0 else self.odd_action()
-                if action == "ignore":
-                    excluded_ids.add(last.steam_id)
-                    continue
-                target = ("blue" if diff > 0 else "red") if action == "move" else "spectator"
-
-                changed = self.run_in_frame("team action", self.apply_team_action,
-                                            epoch, teams, last, action, target, handled_ids)
-                if changed is None:
-                    return      # it failed or timed out: trying again would only fill the console
-                if changed is not True:     # not done, or a waiting player took the spot: look again
-                    time.sleep(STEP_PAUSE)
-                    continue
-                handled_ids.add(last.steam_id)
-                if action == "slay":    # slaying does not take a player off his team
-                    excluded_ids.add(last.steam_id)
-                stuck_diff = diff if action in ("move", "spec") else None
-                time.sleep(STEP_PAUSE)
-            else:
-                self.echo("balancing stopped after retry limit (manual switches?)")
-                return
-        except Exception:
-            if self.game is not None:
-                raise
-            return      # no game: the next map has begun to load, so this match is over
-        finally:
-            self.balance_lock.release()
-            if self.pass_again:
-                self.pass_again = False
-                self.balance_again()
-        # A slow rating lookup must not block the headcount check at round start.
-        self.ab_swap(epoch, window, teams)
-
-    @minqlx.next_frame
-    def balance_again(self):
-        """A pass was left out while another ran: a waiting player takes a spot that came
-        free meanwhile (that is not done during a pass), then a new pass runs."""
-        self.ab_fill_spots()
-        self.uneven_teams_pass()
-
-    def apply_team_action(self, epoch, teams, last, action, target, handled=()):
-        """Main thread: carry out what the uneven-teams pass chose for `last`, unless
-        the teams or the rules have changed since. Returns whether it was done, or
-        "filled" if waiting players took the free spots instead. handled: the players
-        this pass has dealt with, who are not put back."""
-        if not self.match_running() or epoch is not self.ab_epoch:
-            return False
-        live = self.playing()
-        if line_up(live.values()) != line_up(teams["red"] + teams["blue"]):
-            return False
-        if action != "move" and action != self.odd_action():
-            return False
         # A spot that opened just now goes to the waiting line first (the late team_switch of
-        # whoever left has not given it yet). Not a lone player in place of a move, though:
-        # that leaves the numbers odd, so someone would sit out instead.
-        waiting = [p for p in self.ab_wait_list()[0] if p.steam_id not in handled]
-        if (action != "move" or len(waiting) > 1) and self.ab_fill_spots(prompt=False, skip=handled):
-            return "filled"
-        player = live[last.steam_id]
+        # whoever left has not given it yet). Not a lone player into an even gap, though:
+        # that leaves the numbers odd, so someone would sit out. A player is moved across instead.
+        if (len(teams["red"]) - len(teams["blue"])) % 2 or len(self.ab_wait_list()[0]) > 1:
+            self.ab_fill_spots(prompt=False)
+        steps, _, left_out = self.plan_team_actions(self.teams())
+        for player, action, target in steps:
+            self.apply_team_action(player, action, target)
+        if swap and not left_out:
+            self.ab_swap(self.teams())
+
+    def plan_team_actions(self, teams):
+        """What it takes to make the numbers on these teams equal, worked out on a copy of
+        them: the uneven-teams pass carries it out, the forecast of a round announces it.
+
+        One player at a time, pick_last's choice. An even difference: he is moved across.
+        An odd one: odd_action() says what happens to him. Slain or ignored he stays on
+        his team, but is left out of the count from then on.
+        Returns ([(player, action, target)], the teams as that leaves them, whether
+        anyone was left out)."""
+        after = {"red": list(teams["red"]), "blue": list(teams["blue"])}
+        left_out = set()
+        steps = []
+        while True:
+            counted = {team: [p for p in after[team] if p.steam_id not in left_out] for team in after}
+            last = self.pick_last(counted)
+            if last is None:
+                return steps, after, bool(left_out)
+            diff = len(counted["red"]) - len(counted["blue"])
+            action = "move" if diff % 2 == 0 else self.odd_action()
+            target = ("blue" if diff > 0 else "red") if action == "move" else "spectator"
+            if action in ("slay", "ignore"):
+                left_out.add(last.steam_id)
+            else:
+                after = {team: [p for p in after[team] if p.steam_id != last.steam_id] for team in after}
+                if action == "move":
+                    after[target].append(last)
+            if action != "ignore":
+                steps.append((last, action, target))
+
+    def apply_team_action(self, player, action, target):
+        """Carry out what the uneven-teams pass chose for a player: "move" (to target),
+        "spec" or "slay"."""
         source = player.team
         if action == "slay":
             player.health = 0
@@ -1484,7 +1426,6 @@ class mybalance(iouonegirlPlugin):
                 else:
                     player.tell("^7You were moved to spec to even the teams.")
         self.note_team_action(player, action, source, target)
-        return True
 
     def note_team_action(self, player, action, source, target):
         """The uneven-teams pass has dealt with a player: keep the books and say so in the chat."""
@@ -1582,8 +1523,7 @@ class mybalance(iouonegirlPlugin):
             if not joined and self.odd_action() == "spec":
                 joined = [p for p in other if p.steam_id in self.ab_newcomers]
             if joined:
-                # get: on the pass's thread the main thread can drop one of them meanwhile.
-                return max(joined, key=lambda p: self.ab_newcomers.get(p.steam_id, 0))
+                return max(joined, key=lambda p: self.ab_newcomers[p.steam_id])
 
         played = (self.game.red_score + self.game.blue_score) >= 1
         if played:
@@ -1615,8 +1555,7 @@ class mybalance(iouonegirlPlugin):
 
     @staticmethod
     def score_of(player):
-        """His score. minqlx reads it live, so a worker thread still holding a player
-        who has just left gets no stats: he counts as 0."""
+        """His score. A player minqlx has no stats for counts as 0."""
         stats = player.stats
         return stats.score if stats else 0
 
@@ -1699,31 +1638,27 @@ class mybalance(iouonegirlPlugin):
                 channel.reply("^7Waiting to join: " + "^7, ".join(p.name for p in fresh + stale) + "^7.")
         return minqlx.RET_STOP
 
-    def ab_swap(self, epoch, window, teams):
-        """Part of the uneven-teams pass (its thread, at a CA or FT round countdown): the
-        numbers are even now, so if players came or went since the last check, see
-        whether one swap is needed."""
-        try:
-            change = self.ab_dirty
-            if window is not self.round_window or self.prevent or not change or not self.ab_enabled():
-                return
-            red, blue = list(teams["red"]), list(teams["blue"])
-            gt = self.game.type_short
-            # Ratings do not change during a match (qlstats updates them when one ends), so only
-            # players without any are looked up: a newcomer whose lookup when he joined has not
-            # come back, or a player who counted as the default at the start while qlstats was down.
-            # Only once per change: a slow answer would come after the round start every round.
-            missing = [p.steam_id for p in red + blue if (p.steam_id, gt) not in self.ab_ratings]
-            if self.ab_swap_failed is not change and not self.ab_fetch_ratings(missing, gt, timeout=2):
-                self.ab_swap_failed = change
-                return                      # still a rating missing: wait a round, then go on with the default
-            if window is not self.round_window or change is not self.ab_dirty:
-                return
+    def ab_swap(self, teams):
+        """The end of the pass of a CA or FT round countdown: the numbers are even, so if
+        players came or went since the last check, see whether one swap is needed.
+
+        It goes by the ratings in the cache. One that is still missing (ab_note_change has
+        asked qlstats for it) holds the check for a round, once per change. After that
+        the player counts as the default."""
+        change = self.ab_dirty
+        if self.prevent or not change or not self.ab_enabled():
+            return
+        red, blue = teams["red"], teams["blue"]
+        gt = self.game.type_short
+        missing = any((p.steam_id, gt) not in self.ab_ratings for p in red + blue)
+        if missing and self.ab_swap_waited is not change:
+            self.ab_swap_waited = change
+        else:
             swap = self.ab_swap_plan(red, blue)
-            self.run_in_frame("swap", self.apply_swap, epoch, window, change, red + blue, swap)
-        except Exception:
-            if self.game is not None:   # no game: the next map has begun to load, the match is over
-                self.logger.exception("Swap check failed")
+            self.ab_dirty = None
+            if swap:
+                self.apply_swap(*swap)
+        self.ab_checked = line_up(self.playing().values())
 
     def ab_swap_plan(self, red, blue, skip=()):
         """The numbers are even, but did the comings and goings leave one team clearly
@@ -1744,7 +1679,7 @@ class mybalance(iouonegirlPlugin):
         # ab_swap goes on with the default only after it has waited a round for a missing rating:
         # before that, a forecast on the default could announce a swap that does not come.
         missing = any((p.steam_id, gt) not in self.ab_ratings for p in red + blue)
-        if missing and self.ab_swap_failed is not self.ab_dirty:
+        if missing and self.ab_swap_waited is not self.ab_dirty:
             return None
 
         def rating(p):
@@ -1787,31 +1722,19 @@ class mybalance(iouonegirlPlugin):
         pick = min(close, key=lambda o: (o.together, self.score_of(o.red) + self.score_of(o.blue), o.value))
         return pick.red, pick.blue
 
-    def apply_swap(self, epoch, window, change, players, swap):
-        """Only acknowledge a decision while its countdown and roster are still current."""
-        if (not self.match_running() or epoch is not self.ab_epoch or self.prevent or not self.ab_enabled()
-                or window is not self.round_window or change is not self.ab_dirty):
-            return False
-        live = self.playing()
-        if line_up(live.values()) != line_up(players):
-            return False
-        if swap is None:
-            self.ab_dirty = None
-            return True
-        r, b = swap
+    def apply_swap(self, r, b):
+        """Swap a red and a blue player, keep the books and say so in the chat."""
         self.ab_drop_suggestion()
-        live[r.steam_id].put("blue")
-        live[b.steam_id].put("red")
-        self.ab_dirty = None
+        r.put("blue")
+        b.put("red")
         self.ab_moved.update((r.steam_id, b.steam_id))
         self.ab_moved_midmatch.update((r.steam_id, b.steam_id))
         self.ab_note_event(r, "plugin_swap", "blue", "red")
         self.ab_note_event(b, "plugin_swap", "red", "blue")
         if not self.ab_announced(r.steam_id, (r.steam_id, b.steam_id)):
             self.msg(f"^6Teams^7: swap {r.name}^7/{b.name}^7.")
-        live[r.steam_id].center_print("You were moved to the blue team")
-        live[b.steam_id].center_print("You were moved to the red team")
-        return True
+        r.center_print("You were moved to the blue team")
+        b.center_print("You were moved to the red team")
 
     # ---- Joining while the teams must stay even: the waiting line --------------
 
@@ -1946,21 +1869,17 @@ class mybalance(iouonegirlPlugin):
         self.ab_newcomers[sid] = time.monotonic()
         self.ab_teamjoin[sid] = time.time()
         if self.match_running():
-            self.ab_dirty = object()
+            self.ab_note_change()
             self.ab_expected.add(sid)
         self.ab_wait_remove(sid)
 
-    def ab_fill_spots(self, prompt=True, skip=None):
+    def ab_fill_spots(self, prompt=True):
         """A spot is free and someone is waiting for one: he takes it. With even teams
         two who wait go in together, one to each team. Returns whether anyone was placed.
-        While an uneven-teams pass is under way only the pass fills spots, with skip: the
-        players it has dealt with (it may just have put one in spec).
         prompt: a spot that stays free is announced to those who asked long ago."""
-        if (skip is None and self.balance_lock.locked()) or not self.ab_wait_active():
+        if not self.ab_wait_active():
             return False
         fresh, stale = self.ab_wait_list()
-        if skip:
-            fresh = [p for p in fresh if p.steam_id not in skip]
         limit = int(self.game.teamsize)     # 0: no limit
         placed = False
         while True:
@@ -2760,8 +2679,8 @@ class mybalance(iouonegirlPlugin):
     # ---- Small helpers ---------------------------------------------------------
 
     def ab_enabled(self):
-        """Is auto-balance on, and is this a gametype it works in? Also asked by worker
-        threads, which can find no game during a map change."""
+        """Is auto-balance on, and is this a gametype it works in? Also asked by delayed
+        calls, which can find no game while the next map loads."""
         game = self.game
         return (game is not None and game.type_short in AB_GAMETYPES
                 and self.cvar_int("qlx_mybalance_autobalance") != 0)
@@ -2791,31 +2710,6 @@ class mybalance(iouonegirlPlugin):
         a snapshot (its team does not follow later switches), so every check takes a new one."""
         teams = self.teams()
         return {p.steam_id: p for p in teams["red"] + teams["blue"]}
-
-    def run_in_frame(self, what, action, *args):
-        """For worker threads: run action(*args) on the main thread in the next server
-        frame and wait for it. Returns what it returned, or None if it raised or the
-        server took too long (it is then not run any more)."""
-        done = threading.Event()
-        result = []
-
-        @minqlx.next_frame
-        def run():
-            if done.is_set():       # nobody is waiting for it any more
-                return
-            try:
-                result.append(action(*args))
-            except Exception:
-                self.logger.exception("%s failed", what)
-            finally:
-                done.set()
-
-        run()
-        if not done.wait(FRAME_TIMEOUT):
-            done.set()
-            self.echo(f"{what} timed out")
-            return None
-        return result[0] if result else None
 
     @staticmethod
     def ab_kept(name):
