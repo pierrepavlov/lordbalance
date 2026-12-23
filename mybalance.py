@@ -1682,7 +1682,7 @@ class mybalance(iouonegirlPlugin):
         if self.ab_waiting:
             if any(sid == player.steam_id for sid, _ in self.ab_waiting):
                 self.ab_wait_add(player)    # he asks again: fresh, so he is not passed over
-            self.ab_fill_spots()
+            self.ab_fill_spots(prompt=False)    # a spot that stays free is his
             if player.steam_id in self.playing():
                 return minqlx.RET_STOP_ALL
         teams = self.teams()
@@ -1768,9 +1768,10 @@ class mybalance(iouonegirlPlugin):
         self.ab_newcomers[player.steam_id] = time.monotonic()
         self.ab_wait_remove(player.steam_id)
 
-    def ab_fill_spots(self):
+    def ab_fill_spots(self, prompt=True):
         """A spot is free and someone is waiting for one: he takes it. Not while an
-        uneven-teams pass is under way: it may just have put that player in spec."""
+        uneven-teams pass is under way: it may just have put that player in spec.
+        prompt: a spot that stays free is announced to those who asked long ago."""
         if self.balance_lock.locked() or not self.ab_wait_active():
             return
         fresh, stale = self.ab_wait_list()
@@ -1785,7 +1786,8 @@ class mybalance(iouonegirlPlugin):
             target = "red" if red < blue else "blue"
             self.ab_place_joiner(player, target)
             player.tell(f"^7A spot is free: you were placed on {TEAM_LABEL[target]}^7.")
-        self.ab_wait_prompt(stale, "A spot is free: press join.")
+        if prompt:
+            self.ab_wait_prompt(stale, "A spot is free: press join.")
 
     def ab_pair_in(self, first, second, teams):
         """The teams are even and two players want in: one goes to each team,

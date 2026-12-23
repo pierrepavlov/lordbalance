@@ -382,6 +382,13 @@ class JoinsAndSwitches(unittest.TestCase):
         self.assertFalse(m.msgs)
         self.assertFalse(timers)
 
+    def test_stale_waiting_player_is_not_called_to_the_spot_a_joiner_takes(self):
+        m, (_r1, _r2, _b, stale, joiner) = start([1000, 1000], [1000], [1000, 1000])
+        m.ab_waiting = [(stale.steam_id, time.time() - 600)]  # asked before the join window
+        m.handle_team_switch_attempt(joiner, "spectator", "any")
+        self.assertEqual(joiner.team, "blue")
+        self.assertFalse(stale.actions)
+
 
 class Teams(unittest.TestCase):
     def test_intervening_swap_preserves_original_players_when_one_newcomer_leaves(self):
