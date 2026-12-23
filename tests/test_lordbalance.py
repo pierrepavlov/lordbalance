@@ -241,6 +241,26 @@ class Recovery(unittest.TestCase):
         self.assertNotIn("score", row)
 
 
+class MatchStartAndReload(unittest.TestCase):
+    def test_start_balance_waits_for_players_and_plans_again_while_they_come(self):
+        m, ps = start([1600], [], [1500, 1100, 1000, 900, 800], phase="countdown")
+        m.lookup = Mock(wraps=m.lookup)
+        m.handle_game_countdown()
+        drain()     # a single player: nothing to balance yet
+        ps[1].team = "blue"
+        m.handle_team_switch(ps[1], "spectator", "blue")
+        if timers:
+            trigger(0.3)
+        for pair in (ps[2:4], ps[4:6]):
+            frames.popleft()()  # begin
+            pair[0].team, pair[1].team = "red", "blue"     # they join while the ratings are looked up
+            jobs.popleft()()  # plan
+            frames.popleft()()  # apply: the teams have changed, so it plans again
+        drain()
+        self.assertEqual(m.lookup.call_count, 1)    # the new plans go by the ratings just fetched
+        self.assertEqual(m.ab_balanced, plugin.line_up(m.playing().values()))
+
+
 class MatchHistory(unittest.TestCase):
     def test_match_log_keeps_the_balance_and_players_who_left_after_a_round(self):
         m, players = start([1600, 1400], [1000, 900], phase="countdown")

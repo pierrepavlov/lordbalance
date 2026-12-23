@@ -986,14 +986,15 @@ class mybalance(iouonegirlPlugin):
         when it only adjusts teams that were already built."""
         self.ab_job = object()
         self.ab_pending = None
-        self.ab_begin(self.ab_job, manual, True, why)
+        self.ab_begin(self.ab_job, manual, why)
 
     @minqlx.next_frame
-    def ab_begin(self, job, manual, retry, why):
+    def ab_begin(self, job, manual, why, refresh=True):
         """The start balance, in three steps: note the teams as they are (here), work
         out the new ones (plan: a worker thread, since it waits for qlstats) and move
         the players (apply: back on the main thread). apply only acts if the teams
-        still are as noted; if not, it all starts over once (retry).
+        still are as noted; if not, it all starts over, for as long as the countdown
+        runs, without fetching the ratings again (refresh=False).
 
         manual: "!autobalance now", which also works in warmup and with the cvar off."""
         if job is not self.ab_job:
@@ -1029,7 +1030,7 @@ class mybalance(iouonegirlPlugin):
         @minqlx.thread
         def plan():
             try:
-                teams, info, sit_out = self.ab_plan(before, odd, gt, repeat, why, pick_odd)
+                teams, info, sit_out = self.ab_plan(before, odd, gt, repeat, why, pick_odd, refresh)
             except Exception:
                 self.logger.exception("Auto-balance failed")
                 failed()
@@ -1050,10 +1051,7 @@ class mybalance(iouonegirlPlugin):
                 return
             live = self.playing()
             if line_up(live.values()) != before:
-                if retry:
-                    self.ab_begin(job, manual, False, why)
-                else:
-                    self.msg("^1Teams kept changing^7: not balanced.")
+                self.ab_begin(job, manual, why, refresh=False)
                 return
 
             self.ab_start_done = True
@@ -1098,7 +1096,8 @@ class mybalance(iouonegirlPlugin):
         return None, True
 
     def ab_plan(
-        self, before: Lineup, odd: int | None, gt: str, repeat: bool, why: str | None, pick_odd: bool
+        self, before: Lineup, odd: int | None, gt: str, repeat: bool, why: str | None, pick_odd: bool,
+        refresh: bool,
     ) -> tuple[Lineup, BalanceInfo, int | None]:
         """Worker thread: fetch the ratings and work out the teams for the start balance.
 
@@ -1108,8 +1107,9 @@ class mybalance(iouonegirlPlugin):
         player who sits out). Without an answer from qlstats it works with what is known.
         info["mode"]: "kept" (the teams were not rebuilt), "keep" for a repeat (the
         smallest change), or else the mode of ab_start_mode."""
-        # A repeat comes moments after the last lookup: then only players without a fresh rating are looked up.
-        ok = self.ab_fetch_in_time(list(before), gt, refresh=not repeat)
+        # A repeat or a new try comes moments after the last lookup: then only players
+        # without a fresh rating are looked up.
+        ok = self.ab_fetch_in_time(list(before), gt, refresh=refresh and not repeat)
         info: BalanceInfo = {
             "mode": "", "reason": "", "ratings_ok": ok, "moved": [], "specced": None,
             "guessed": sum((s, gt) not in self.ab_ratings for s in before),
@@ -1244,19 +1244,21 @@ class mybalance(iouonegirlPlugin):
         return self.ab_balanced is not None and self.ab_enabled() and self.game.state == "countdown"
 
     def ab_roster_changed(self):
-        """Someone joined or left a team. Once the start balance has built the teams,
-        a change during the countdown gets a new look: the smallest change that works."""
-        if self.ab_locked():
+        """Someone joined or left a team during the countdown. Teams the start balance
+        has built get a new look: the smallest change that works. If none are built
+        or being built (there were too few players, say), they are built now."""
+        if self.ab_enabled() and self.game.state == "countdown":
             token = self.ab_recheck = object()
             minqlx.delay(RECHECK_DELAY)(self.ab_recheck_now)(token)     # a moment, so several changes become one
 
     def ab_recheck_now(self, token):
-        """The teams are locked for the countdown: if they are no longer as the start
-        balance left them, adjust them."""
-        if token is not self.ab_recheck or not self.ab_locked():
+        if token is not self.ab_recheck or not self.ab_enabled() or self.game.state != "countdown":
             return
         self.ab_recheck = None
-        if line_up(self.playing().values()) != self.ab_balanced:
+        if self.ab_balanced is None:
+            if self.ab_pending is None:
+                self.ab_start_balance()
+        elif line_up(self.playing().values()) != self.ab_balanced:
             self.ab_start_balance(why="players changed")
 
     @minqlx.delay(5)
