@@ -468,13 +468,6 @@ class Commands(unittest.TestCase):
         m.cmd_autobalance(None, ["!autobalance", "on"], m)
         self.assertIs(m.ab_job, job)
 
-    def test_shuffle_vote_in_warmup_is_only_denied_for_the_old_autoshuffle(self):
-        m, _ps = start([1000], [1000], phase="warmup")
-        m.cv["qlx_mybalance_autoshuffle"] = "1"
-        self.assertIsNone(m.handle_vote_called(None, "shuffle", ""))
-        m.cv["qlx_mybalance_autobalance"] = "0"
-        self.assertEqual(m.handle_vote_called(None, "shuffle", ""), minqlx.RET_STOP_ALL)
-
     def test_teams_shows_the_swap_the_plugin_will_make(self):
         m, ps = start([1400, 1200], [1100, 1000])
         self.assertEqual(m.cmd_teams(None, ["!teams"], m), minqlx.RET_STOP)

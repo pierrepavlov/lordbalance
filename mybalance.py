@@ -18,7 +18,6 @@
 # - - block players, but normal kick those who are close_enough
 # - Uneven teams action: spec, slay, ignore
 # - Display ready-up interval reminders during a long warmup
-# - Optional autoshuffle before a match (disables shuffle callvotes), where auto-balance is not used
 # - CTF and TDM: a player who makes the teams uneven by joining is held in place
 #   until the uneven-teams check (with !last spec)
 #
@@ -30,10 +29,6 @@
 #
 # - set qlx_mybalance_perm_allowed "2"
 #       ^ (players with this perm-level will always be allowed)
-#
-# - set qlx_mybalance_autoshuffle "0"
-#       ^ (set "1" if you want an automatic shuffle before every match. Only where
-#          auto-balance is not used: qlx_mybalance_autobalance "0", or another gametype)
 #
 # - set qlx_mybalance_exclude "0"
 #       ^ (set "1" if you want to kick players without enough info/games)
@@ -151,7 +146,7 @@
 #
 
 # - set qlx_mybalance_autobalance "1"
-#       ^ (master switch. "0" gives the old behaviour, including autoshuffle)
+#       ^ (master switch. "0" gives the old behaviour)
 # - set qlx_mybalance_default_rating "500"
 #       ^ (rating used for players qlstats has no rating for, or who are untracked, and
 #          for players whose rating is not known because qlstats does not answer)
@@ -216,7 +211,6 @@ CVAR_DEFAULTS = {
     "qlx_elo_block_connecters": "0",
     "qlx_mybalance_warmup_seconds": "300",
     "qlx_mybalance_warmup_interval": "60",
-    "qlx_mybalance_autoshuffle": "0",
     "qlx_mybalance_perm_allowed": "2",
     "qlx_mybalance_exclude": "0",
     "qlx_mybalance_uneven_time": "10",
@@ -568,7 +562,7 @@ class mybalance(iouonegirlPlugin):
         # is current when it starts and gives up once the attribute is another object:
         # a newer job has replaced it, or it was set to None.
         self.uneven_job = None      # the pending uneven-teams check in CTF and TDM
-        self.ab_job = None          # the start balance (or the old autoshuffle) under way
+        self.ab_job = None          # the start balance under way
         self.ab_recheck = None      # the latest "players changed during the countdown" check
         self.ab_epoch = object()    # replaced when a match ends or the map changes: stops passes of the old match
 
@@ -716,9 +710,6 @@ class mybalance(iouonegirlPlugin):
         if self.ab_enabled():
             self.ab_start_balance()
             self.cancel_shuffle_vote()  # one called in warmup may not pass now and scramble these teams
-        elif self.autoshuffle_on():
-            self.ab_job = object()
-            self.autoshuffle(self.ab_job)
 
     def handle_game_start(self, data):
         if self.ab_pending is not None and self.ab_pending is self.ab_job:
@@ -1300,35 +1291,9 @@ class mybalance(iouonegirlPlugin):
         elif line_up(self.playing().values()) != self.ab_balanced:
             self.ab_start_balance(why="players changed")
 
-    @minqlx.delay(5)
-    def autoshuffle(self, job):
-        if job is not self.ab_job or self.game.state != "countdown" or self.ab_enabled():
-            return
-        self.center_print("*autoshuffle*")
-        self.msg("^7Autoshuffle...")
-        self.shuffle()
-
-        if "balance" in minqlx.Plugin._loaded_plugins:
-            self.msg("^7Balancing on skill ratings...")
-            balance = minqlx.Plugin._loaded_plugins["balance"]
-            teams = self.teams()
-            gt = self.game.type_short
-            players = {p.steam_id: gt for p in teams["red"] + teams["blue"]}
-            balance.add_request(players, balance.callback_balance, minqlx.CHAT_CHANNEL)
-        else:
-            self.msg("^7Couldn't balance on skill, make sure ^6balance^7 is loaded.")
-
-    def autoshuffle_on(self):
-        """Will the old autoshuffle run at the next match start? Only where auto-balance is not used."""
-        return (self.cvar_int("qlx_mybalance_autoshuffle") != 0 and not self.ab_enabled()
-                and self.game.type_short not in ("ffa", "duel", "race"))
-
     def handle_vote_called(self, caller, vote, args):
         if vote.lower() != "shuffle":
             return
-        if self.autoshuffle_on():
-            self.msg("^7Callvote shuffle ^1DENIED ^7since the server will ^3autoshuffle ^7on match start.")
-            return minqlx.RET_STOP_ALL
         # From the countdown on the teams are auto-balance's: a shuffle would undo them, and so would
         # the balance plugin's own balance that follows a passed shuffle vote (qlx_balanceAuto).
         if self.ab_enabled() and self.game.state in ("countdown", "in_progress"):
@@ -2775,12 +2740,8 @@ class mybalance(iouonegirlPlugin):
             plugins = minqlx.Plugin._loaded_plugins
             if "maps" in plugins and plugins["maps"].plugin_active:
                 text = "^7Type ^2!s^7 to skip this map, or ^3ready up^7! "
-                shuffle_note = "\nTeams will auto shuffle+balance!"
             else:
                 text = "^7Time to ^3ready^7 up! "
-                shuffle_note = "\nTeams will be auto shuffled and balanced!"
-            if self.autoshuffle_on():
-                text += shuffle_note
             self.msg(text.replace("\n", ""))    # the line break is for the centre print
             self.center_print(text)
             delay = max(1, self.cvar_int("qlx_mybalance_warmup_interval"))
