@@ -517,10 +517,11 @@ class Commands(unittest.TestCase):
         self.assertEqual([p.team for p in ps], ["red", "red", "blue", "blue"])   # only shown
 
     def test_teams_shows_who_is_waiting_to_join(self):
-        m, (_r, _b, early, late) = start([1000], [1000], [1000, 1000])
-        m.ab_waiting = [(early.steam_id, time.time() - 600), (late.steam_id, time.time())]
+        m, (_r, _b, long_ago, first, second) = start([1000], [1000], [1000, 1000, 1000])
+        now = time.time()
+        m.ab_waiting = [(long_ago.steam_id, now - 600), (first.steam_id, now - 200), (second.steam_id, now)]
         m.cmd_teams(None, ["!teams"], m)
-        self.assertEqual(m.msgs[-1], f"^7Waiting to join: {late.name}^7, {early.name}^7.")
+        self.assertEqual(m.msgs[-1], f"^7Waiting to join: {first.name}^7, {second.name}^7.")
 
     def test_teams_is_left_to_the_balance_plugin_without_autobalance(self):
         m, _ps = start([1400], [1100])
@@ -673,8 +674,8 @@ class JoinsAndSwitches(unittest.TestCase):
         trigger(plugin.ANNOUNCE_WAIT)
         self.assertEqual(m.msgs, [f"^7{waiting.name}^7 is waiting to join: "
                                   "when one more player presses join, both get in."])
-        self.assertIn(("tell", "^7Teams are even: you are first in line and join when one more player does."),
-                      waiting.actions)
+        self.assertIn(("tell", "^7Teams are even: you are first in line and join when one more player does. "
+                               "Your place lasts 300 seconds: join again to keep it."), waiting.actions)
 
     def test_spot_left_in_ctf_is_filled_before_the_uneven_check(self):
         m, (leaver, _r, _b1, _b2, waiting) = start([1000, 1000], [1000, 1000], [1000], gt="ctf")
@@ -695,12 +696,49 @@ class JoinsAndSwitches(unittest.TestCase):
         self.assertEqual(m.msgs, [f"^6Teams^7: {specced.name}^7 to spec.", f"^6Teams^7: {moved.name}^7 to blue."])
         self.assertIsNone(m.uneven_job)
 
-    def test_stale_waiting_player_is_not_called_to_the_spot_a_joiner_takes(self):
-        m, (_r1, _r2, _b, stale, joiner) = start([1000, 1000], [1000], [1000, 1000])
-        m.ab_waiting = [(stale.steam_id, time.time() - 600)]  # asked before the join window
+    def test_a_place_in_line_older_than_the_join_window_is_gone(self):
+        m, (_r, _b, long_ago, joiner) = start([1000], [1000], [1000, 1000])
+        m.ab_waiting = [(long_ago.steam_id, time.time() - 600)]
+        m.handle_team_switch_attempt(joiner, "spectator", "any")
+        self.assertEqual(joiner.team, "spectator")      # nobody in line to go in with
+        self.assertEqual([sid for sid, _ in m.ab_waiting], [joiner.steam_id])
+        self.assertFalse(long_ago.actions)              # and no word to him
+
+    def test_the_join_window_sets_how_long_a_place_in_line_lasts(self):
+        m, (_r, _b, first, second) = start([1000], [1000], [1000, 1000])
+        m.cv["qlx_mybalance_join_window"] = "60"
+        m.ab_waiting = [(first.steam_id, time.time() - 90)]
+        m.handle_team_switch_attempt(second, "spectator", "any")
+        self.assertEqual(second.actions, [("tell", "^7Teams are even: you are first in line and join when one more "
+                                                   "player does. Your place lasts 60 seconds: join again to keep it.")])
+        m.ab_waiting = [(second.steam_id, time.time() - 30)]
+        m.handle_team_switch_attempt(first, "spectator", "any")
+        self.assertEqual({first.team, second.team}, {"red", "blue"})
+
+    def test_a_free_spot_is_not_offered_to_a_player_whose_place_in_line_has_run_out(self):
+        m, (leaver, _r, _b1, _b2, long_ago) = start([1000, 1000], [1000, 1000], [1000])
+        m.ab_waiting = [(long_ago.steam_id, time.time() - 600)]
+        leaver.team = "spectator"
+        m.handle_team_switch(leaver, "red", "spectator")
+        self.assertEqual(long_ago.team, "spectator")
+        self.assertFalse(long_ago.actions)
+        self.assertFalse(m.ab_waiting)
+
+    def test_asking_again_keeps_the_place_in_line(self):
+        m, (_r, _b, first, second) = start([1000], [1000], [1000, 1000])
+        m.game.teamsize = "1"   # full teams: both wait
+        now = time.time()
+        m.ab_waiting = [(first.steam_id, now - 200), (second.steam_id, now - 100)]
+        m.handle_team_switch_attempt(first, "spectator", "any")
+        self.assertEqual([sid for sid, _ in m.ab_waiting], [first.steam_id, second.steam_id])
+        self.assertGreater(m.ab_waiting[0][1], now - 1)
+
+    def test_a_joiner_takes_the_free_spot_past_a_player_whose_place_in_line_has_run_out(self):
+        m, (_r1, _r2, _b, long_ago, joiner) = start([1000, 1000], [1000], [1000, 1000])
+        m.ab_waiting = [(long_ago.steam_id, time.time() - 600)]
         m.handle_team_switch_attempt(joiner, "spectator", "any")
         self.assertEqual(joiner.team, "blue")
-        self.assertFalse(stale.actions)
+        self.assertFalse(long_ago.actions)
 
     def test_no_switch_between_red_and_blue_during_the_match(self):
         m, (switcher, _r, _b1, _b2) = start([1000, 1000], [1000, 1000])
@@ -941,12 +979,12 @@ class Teams(unittest.TestCase):
         drain()
         self.assertEqual((waiting.team, new.team), ("red", "spectator"))
 
-    def test_stale_waiting_player_who_presses_join_is_not_told_to_press_join(self):
+    def test_a_player_whose_place_in_line_has_run_out_gets_the_free_spot_when_he_asks_again(self):
         m, (_r1, _r2, _b, waiting) = start([1000, 1000], [1000], [1000])
-        m.ab_waiting = [(waiting.steam_id, time.time() - 600)]  # asked before the join window
+        m.ab_waiting = [(waiting.steam_id, time.time() - 600)]
         m.handle_team_switch_attempt(waiting, "spectator", "any")
         self.assertEqual(waiting.team, "blue")
-        self.assertFalse([a for a in waiting.actions if "press join" in a[-1]])
+        self.assertEqual(waiting.actions, [("put", "blue"), ("tell", "^7You were placed on ^4blue^7.")])
 
     def test_countdown_recheck_cannot_move_players_after_unload(self):
         m, ps = start([1300, 1400], [950], phase="countdown")

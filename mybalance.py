@@ -91,11 +91,13 @@
 # Waiting line (during the match, and during the countdown once the teams are
 # built; in warmup everyone joins freely). While the teams are even nobody joins
 # alone: a spectator who presses join waits for a second one in line (the chat
-# hears that he waits, and !teams shows the line), then one goes to each team. If a spot opens first, the one who has waited longest takes
-# it. A player the plugin had to put in spec is first in line. Only someone who
-# asked within qlx_mybalance_join_window seconds is put in automatically; after
-# that he is asked to press join again. Players who only watch are never touched:
-# going to spec on his own takes a player out of the line.
+# hears that he waits, and !teams shows the line), then one goes to each team.
+# If a spot opens first, the one who has waited longest takes it. A player the
+# plugin had to put in spec is first in line. A place in line lasts
+# qlx_mybalance_join_window seconds (he is told so): after that he has to press
+# join again, so nobody who has left his keyboard is put into a match. Players
+# who only watch are never touched: going to spec on his own takes a player out
+# of the line.
 #
 # During the match. The teams stay locked: nobody can switch between red and
 # blue, but a player can go to spec and join again through the waiting line.
@@ -164,10 +166,10 @@
 #          CA and FT only. One swap per change, and never a player who was already
 #          moved across during the match. "0" = never swap)
 # - set qlx_mybalance_join_window "300"
-#       ^ (seconds. A player who has to wait for a spot is put in automatically only
-#          if he asked to join, or was put in spec by the plugin, within this time.
-#          After that he gets a private "press join" message instead, so nobody who
-#          has left his keyboard is put into a match)
+#       ^ (seconds. A player who has to wait for a spot, because he asked to join or
+#          was put in spec by the plugin, keeps his place in line this long. After
+#          that he has to press join again, so nobody who has left his keyboard is
+#          put into a match)
 # - set qlx_mybalance_log "1"
 #       ^ (store one entry per match that ends or is aborted in Redis, in the list
 #          "minqlx:mybalance:matches": newest last, the latest 2000 are kept.
@@ -264,8 +266,6 @@ LEVEL_TOLERANCE = 5
 START_FETCH_TIMEOUT = 5  # seconds to wait for qlstats during the countdown
 LOOKUP_PAUSE = 10        # seconds without new batch lookups after a failed one, so a countdown waits only once
 RECHECK_DELAY = 0.3      # seconds to wait after a player joins or leaves during the countdown
-WAIT_KEEP = 1800         # seconds a player who asked to join keeps his place in line
-PROMPT_EVERY = 30        # seconds between two "press join" messages to the same player
 ANNOUNCE_WAIT = 3        # seconds a player waits to join before the chat hears of it
 SWAP_MIN_GAIN = 10       # no mid-match swap unless the best one brings the average ratings this much closer
 TEAM_LABEL = {"red": "^1red", "blue": "^4blue"}
@@ -609,7 +609,6 @@ class mybalance(iouonegirlPlugin):
         # Auto-balance: the waiting line
         # [(steam_id, since)]: want to play, wait for a second player or a free spot
         self.ab_waiting = match.get("waiting", [])
-        self.ab_prompted = {}       # steam_id -> when we last asked him to press join
 
         self.exceptions = set()     # steam ids the rating limits never apply to
         self.load_exceptions()
@@ -1234,7 +1233,8 @@ class mybalance(iouonegirlPlugin):
             player = self.player(odd)
             if player and player.team == "spectator":
                 info["specced"] = str(odd)
-                player.tell("^7Odd number: you wait in spec, first in line, and join when one more player does.")
+                self.ab_tell_wait(player, "Odd number: you wait in spec, first in line, and join when one more "
+                                          "player does.")
         for sid, team in planned.items():
             if before[sid] != team and actual.get(sid) == team:
                 self.ab_moved.add(sid)
@@ -1370,8 +1370,8 @@ class mybalance(iouonegirlPlugin):
         # A spot that opened just now goes to the waiting line first (the late team_switch of
         # whoever left has not given it yet). Not a lone player into an even gap, though:
         # that leaves the numbers odd, so someone would sit out. A player is moved across instead.
-        if (len(teams["red"]) - len(teams["blue"])) % 2 or len(self.ab_wait_list()[0]) > 1:
-            self.ab_fill_spots(prompt=False)
+        if (len(teams["red"]) - len(teams["blue"])) % 2 or len(self.ab_wait_list()) > 1:
+            self.ab_fill_spots()
         steps, _, left_out = self.plan_team_actions(self.teams())
         for player, action, target in steps:
             self.apply_team_action(player, action, target)
@@ -1422,7 +1422,8 @@ class mybalance(iouonegirlPlugin):
                 self.ab_expected.add(player.steam_id)
                 if self.ab_wait_active():   # first in line when a spot opens or another player joins
                     self.ab_wait_add(player, front=True)
-                    player.tell("^7Uneven teams: you wait in spec, first in line, and join when one more player does.")
+                    self.ab_tell_wait(player, "Uneven teams: you wait in spec, first in line, and join when "
+                                              "one more player does.")
                 else:
                     player.tell("^7You were moved to spec to even the teams.")
         self.note_team_action(player, action, source, target)
@@ -1633,9 +1634,9 @@ class mybalance(iouonegirlPlugin):
             channel.reply(f"^7No swap planned. One only comes after players come or go, "
                           f"with a difference over {limit}.")
         if self.ab_wait_active():
-            fresh, stale = self.ab_wait_list()
-            if fresh or stale:      # in the order they get a spot
-                channel.reply("^7Waiting to join: " + "^7, ".join(p.name for p in fresh + stale) + "^7.")
+            waiting = self.ab_wait_list()
+            if waiting:     # in the order they get a spot
+                channel.reply("^7Waiting to join: " + "^7, ".join(p.name for p in waiting) + "^7.")
         return minqlx.RET_STOP
 
     def ab_swap(self, teams):
@@ -1762,14 +1763,14 @@ class mybalance(iouonegirlPlugin):
             return minqlx.RET_STOP_ALL
         if old != "spectator" or new not in JOIN_REQUESTS:
             return
-        # Already waiting (asked within the join window): the chat has heard of him.
-        known = any(p.steam_id == player.steam_id for p in self.ab_wait_list()[0])
+        # Already waiting: the chat has heard of him.
+        known = any(p.steam_id == player.steam_id for p in self.ab_wait_list())
         # A disconnect schedules a fill for the next frame. Honour the
         # queue even if a new join attempt gets here first.
         if self.ab_waiting:
-            if any(sid == player.steam_id for sid, _ in self.ab_waiting):
-                self.ab_wait_add(player)    # he asks again: fresh, so he is not passed over
-            self.ab_fill_spots(prompt=False)    # a spot that stays free is his
+            if known:
+                self.ab_wait_add(player)    # he asks again: his place lasts from now
+            self.ab_fill_spots()
             if player.steam_id in self.playing():
                 return minqlx.RET_STOP_ALL
         teams = self.teams()
@@ -1782,16 +1783,13 @@ class mybalance(iouonegirlPlugin):
             self.ab_place_joiner(player, target)
             player.tell(f"^7You were placed on {TEAM_LABEL[target]}^7.")
             return minqlx.RET_STOP_ALL
-        fresh, stale = self.ab_wait_list()
-        others = [w for w in fresh if w.steam_id != player.steam_id]
+        others = [w for w in self.ab_wait_list() if w.steam_id != player.steam_id]
         if not others:                  # even teams: nobody joins alone
             self.ab_wait_add(player)
             self.ab_cache_ratings([player.steam_id])
-            player.tell("^7Teams are even: you are first in line and join when one more player does.")
+            self.ab_tell_wait(player, "Teams are even: you are first in line and join when one more player does.")
             if not known:
                 minqlx.delay(ANNOUNCE_WAIT)(self.ab_announce_wait)(player.steam_id)
-            self.ab_wait_prompt([w for w in stale if w.steam_id != player.steam_id],
-                                "A player wants to join: press join to get in.")
             return minqlx.RET_STOP_ALL
         self.ab_pair_in(others[0], player, teams)
         return minqlx.RET_STOP_ALL
@@ -1802,7 +1800,7 @@ class mybalance(iouonegirlPlugin):
         join together, as a countdown begins, the second one mostly comes within a second."""
         if self.game is None or not self.ab_wait_active():  # the next map is loading, or the line is not in use
             return
-        for p in self.ab_wait_list()[0]:
+        for p in self.ab_wait_list():
             if p.steam_id == sid:
                 self.msg(f"^7{p.name}^7 is waiting to join: when one more player presses join, both get in.")
 
@@ -1810,27 +1808,24 @@ class mybalance(iouonegirlPlugin):
         """Do the teams have to stay even right now? (locked for the start, or match running)"""
         return self.ab_locked() or (self.match_running() and self.ab_enabled())
 
+    def ab_join_window(self):
+        """Seconds a place in the waiting line lasts."""
+        return max(10, self.cvar_int("qlx_mybalance_join_window"))
+
     def ab_wait_list(self):
-        """The players who are waiting for a spot, first in line first, as two lists:
-        those who asked within the join window (they are put in automatically) and
-        those who asked longer ago (they may have left the keyboard: they are only
-        asked to press join again)."""
-        now = time.time()
-        window = max(10, self.cvar_int("qlx_mybalance_join_window"))
-        keep, fresh, stale = [], [], []
-        for sid, since in self.ab_waiting:
-            if now - since > WAIT_KEEP or sid in self.restricted:
-                continue
-            p = self.player(sid)
-            if p is None or p.team != "spectator":
-                continue
-            keep.append((sid, since))
-            if now - since <= window:
-                fresh.append(p)
-            else:
-                stale.append(p)
-        self.ab_waiting = keep
-        return fresh, stale
+        """The players who are waiting for a spot, first in line first. Whoever asked
+        longer ago than the join window is dropped from the line (he may have left the
+        keyboard): he has to press join again."""
+        oldest = time.time() - self.ab_join_window()
+        line = [(self.player(sid), since) for sid, since in self.ab_waiting
+                if since >= oldest and sid not in self.restricted]
+        line = [(p, since) for p, since in line if p is not None and p.team == "spectator"]
+        self.ab_waiting = [(p.steam_id, since) for p, since in line]
+        return [p for p, _ in line]
+
+    def ab_tell_wait(self, player, text):
+        """Tell a player that he waits in line (text), and how long his place there lasts."""
+        player.tell(f"^7{text} Your place lasts {self.ab_join_window()} seconds: join again to keep it.")
 
     def ab_wait_add(self, player, front=False):
         """He wants to play (or was just playing): now counts as the moment he asked."""
@@ -1847,18 +1842,6 @@ class mybalance(iouonegirlPlugin):
 
     def ab_wait_remove(self, sid):
         self.ab_waiting = [(s, t) for s, t in self.ab_waiting if s != sid]
-        self.ab_prompted.pop(sid, None)
-
-    def ab_wait_prompt(self, players, text):
-        """Tell players who asked to join a while ago that now is the time (each of them
-        at most once every PROMPT_EVERY seconds)."""
-        now = time.time()
-        for p in players:
-            if now - self.ab_prompted.get(p.steam_id, 0) < PROMPT_EVERY:
-                continue
-            self.ab_prompted[p.steam_id] = now
-            p.center_print(text)
-            p.tell("^7" + text)
 
     def ab_place_joiner(self, player, target):
         """Put a waiting player in a team. His join is noted at once (a newcomer, and a
@@ -1873,36 +1856,29 @@ class mybalance(iouonegirlPlugin):
             self.ab_expected.add(sid)
         self.ab_wait_remove(sid)
 
-    def ab_fill_spots(self, prompt=True):
+    def ab_fill_spots(self):
         """A spot is free and someone is waiting for one: he takes it. With even teams
-        two who wait go in together, one to each team. Returns whether anyone was placed.
-        prompt: a spot that stays free is announced to those who asked long ago."""
+        two who wait go in together, one to each team."""
         if not self.ab_wait_active():
-            return False
-        fresh, stale = self.ab_wait_list()
+            return
+        waiting = self.ab_wait_list()
         limit = int(self.game.teamsize)     # 0: no limit
-        placed = False
         while True:
             teams = self.teams()
             red, blue = len(teams["red"]), len(teams["blue"])
             if limit and min(red, blue) >= limit:   # full: put() would ignore the limit
-                return placed
+                return
             if red == blue:
-                if len(fresh) < 2:
-                    return placed
-                self.ab_pair_in(fresh.pop(0), fresh.pop(0), teams)
-                placed = True
-                continue
-            if not fresh:
-                break
-            player = fresh.pop(0)
-            target = "red" if red < blue else "blue"
-            self.ab_place_joiner(player, target)
-            player.tell(f"^7A spot is free: you were placed on {TEAM_LABEL[target]}^7.")
-            placed = True
-        if prompt:
-            self.ab_wait_prompt(stale, "A spot is free: press join.")
-        return placed
+                if len(waiting) < 2:
+                    return
+                self.ab_pair_in(waiting.pop(0), waiting.pop(0), teams)
+            elif waiting:
+                player = waiting.pop(0)
+                target = "red" if red < blue else "blue"
+                self.ab_place_joiner(player, target)
+                player.tell(f"^7A spot is free: you were placed on {TEAM_LABEL[target]}^7.")
+            else:
+                return
 
     def ab_pair_in(self, first, second, teams):
         """The teams are even and two players want in: one goes to each team,
