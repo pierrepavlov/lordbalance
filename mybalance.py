@@ -567,7 +567,6 @@ class mybalance(iouonegirlPlugin):
         # Auto-balance: ratings and the start balance
         self.ab_ratings = {}        # (steam_id, gametype) -> (rating, games, time fetched)
         self.ab_prev_match: PreviousMatch | None = None
-        self.ab_start_done = False  # a start balance has set up the log and the per-match state for this match
         self.ab_pending = None      # the start-balance job that has not reached a result yet
         self.ab_lookup_after = 0    # time.monotonic() from which qlstats may be asked for a batch again
         self.ab_swap_failed = None  # the change (ab_dirty) whose swap check already waited a round for ratings
@@ -718,19 +717,16 @@ class mybalance(iouonegirlPlugin):
         self.ab_pending = None
         self.ab_job = None
         self.game_active = True
-        self.ab_match_started()
+        self.ab_log["t0"] = time.time()
         if self.game.type_short in UNEVEN_TIMER_GAMETYPES:
             self.uneven_teams_pass()
 
-    def ab_match_started(self):
-        # Teams that were built but changed again in the last moment get a look at round 1.
-        changed = self.ab_balanced is not None and line_up(self.playing().values()) != self.ab_balanced
-        self.ab_dirty = object() if changed else None
-        if not self.ab_start_done:      # no start balance ran for this match: begin with a clean slate
-            self.ab_new_match()
-        self.ab_log["t0"] = time.time()
-
     def handle_round_countdown(self, round_number):
+        # Teams that were built but changed again in the last moment get a look at round 1.
+        # Here and not at game_start, which can come after round 1's forecast.
+        if (round_number == 1 and self.ab_balanced is not None
+                and line_up(self.playing().values()) != self.ab_balanced):
+            self.ab_dirty = object()
         self.ab_round = round_number
         self.round_window = object()
         self.ab_fill_spots()
@@ -804,6 +800,7 @@ class mybalance(iouonegirlPlugin):
     def handle_game_end(self, data):
         self.stop_match()
         self.ab_match_ended(data)
+        self.ab_new_match()     # now and not when the next match starts: its round 1 can come first
 
     def ab_match_ended(self, data):
         """Remember the result and the teams for the next start balance, and store the match log."""
@@ -823,6 +820,7 @@ class mybalance(iouonegirlPlugin):
 
     def handle_map(self, mapname, factory):
         self.stop_match()
+        self.ab_new_match()
 
     def stop_match(self):
         """The match is over or the map changes: call off whatever is still under way for
@@ -840,7 +838,6 @@ class mybalance(iouonegirlPlugin):
         self.ab_job = None
         self.ab_pending = None
         self.ab_recheck = None
-        self.ab_start_done = False
         self.ab_balanced = None
         self.ab_dirty = None
         self.ab_specced.clear()
@@ -1055,7 +1052,6 @@ class mybalance(iouonegirlPlugin):
                 self.ab_begin(job, manual, why, refresh=False)
                 return
 
-            self.ab_start_done = True
             earlier = self.ab_log["start"] if repeat else None
             self.ab_new_match(keep_moved=repeat)    # a repeated countdown keeps track of who was already moved
             info["manual"] = manual

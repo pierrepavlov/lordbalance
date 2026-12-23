@@ -276,6 +276,19 @@ class MatchStartAndReload(unittest.TestCase):
         self.assertEqual([p.team for p in ps[4:]], ["spectator"])
         self.assertFalse([msg for msg in m.msgs if msg.startswith("^6Teams")])
 
+    def test_round_one_before_game_start_goes_by_this_match(self):
+        m, (r1, _r2, b1, b2, late) = start([1600, 900], [1500, 1000], [400], phase="countdown")
+        m.ab_balanced = plugin.line_up(m.playing().values())    # built by the start balance
+        b2.team, late.team = "spectator", "blue"    # in the last moment of the countdown
+        m.game.state = "in_progress"
+        m.handle_round_countdown(1)
+        self.assertEqual(m.msgs, [f"^6Next round^7: swap {r1.name}^7/{b1.name}^7."])
+        m.ab_newcomers[late.steam_id] = time.monotonic()
+        m.handle_game_end(game_end(10, 8))
+        b1.team = "spectator"   # the next match, before its start balance is done
+        m.handle_round_countdown(1)
+        self.assertEqual(m.msgs[1:], [f"^6Next round^7: spec {r1.name}^7."])
+
 
 class MatchHistory(unittest.TestCase):
     def test_match_log_keeps_the_balance_and_players_who_left_after_a_round(self):
