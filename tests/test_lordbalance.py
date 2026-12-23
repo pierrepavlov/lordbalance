@@ -220,6 +220,13 @@ class MatchHistory(unittest.TestCase):
 
 
 class Commands(unittest.TestCase):
+    def test_balance_is_answered_here_while_autobalance_is_on(self):
+        m, _ps = start([1400], [1100])
+        self.assertEqual(m.cmd_balance(None, ["!balance"], m), minqlx.RET_STOP_ALL)
+        self.assertIn("not used", m.msgs[0])
+        m.cv["qlx_mybalance_autobalance"] = "0"
+        self.assertIsNone(m.cmd_balance(None, ["!balance"], m))
+
     def test_autobalance_on_drops_a_teams_suggestion(self):
         m, (p, q) = start([1000], [1000])
         m.cv["qlx_mybalance_autobalance"] = "0"

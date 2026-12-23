@@ -120,7 +120,8 @@
 # average ratings, and whether the next round start will make a swap (not which
 # one: that is settled at the round start); with uneven numbers, that those are
 # dealt with first. It only shows what the plugin does anyway; it never makes a
-# swap of its own. With auto-balance off the balance plugin answers, and its
+# swap of its own. !balance only gets a line that the teams are built at the
+# match start. With auto-balance off the balance plugin answers, and its
 # suggestion is dropped whenever the teams change or auto-balance is turned on,
 # so a swap worked out for other teams, or on other ratings, is never carried out.
 #
@@ -605,6 +606,7 @@ class mybalance(iouonegirlPlugin):
                          usage="<id>|<name> [gametype]")
         self.add_command(("remrating", "remelo"), self.cmd_remrating, 3, priority=minqlx.PRI_HIGH)
         self.add_command(("teams", "teens"), self.cmd_teams, priority=minqlx.PRI_HIGH)
+        self.add_command("balance", self.cmd_balance, 1, priority=minqlx.PRI_HIGH)
         self.add_command("belo", self.cmd_belo, usage="<id>|<name> [gametype]")
 
         self.add_hook("team_switch", self.handle_team_switch)
@@ -900,6 +902,14 @@ class mybalance(iouonegirlPlugin):
                 self.ab_start_balance(manual=True)
         else:
             return minqlx.RET_USAGE
+
+    def cmd_balance(self, player, msg, channel):
+        """With auto-balance on, !balance is answered here: the standard balance plugin
+        would rebuild the teams on its own ratings."""
+        if not self.ab_enabled():
+            return None     # the standard balance plugin answers
+        channel.reply("^6!balance^7 is not used: auto-balance builds the teams at the start of the match.")
+        return minqlx.RET_STOP_ALL
 
     def ab_start_balance(self, manual=False, why=None):
         """Build the teams for the match that is about to start. A start balance that
