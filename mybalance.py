@@ -88,8 +88,8 @@
 #                           between, mostly new players, no previous match)
 # If qlstats does not answer in time the teams are built anyway, on the ratings that
 # are known; a player without one counts as qlx_mybalance_default_rating. If nobody
-# has a rating the teams are kept: only uneven numbers are evened, by moving those who
-# joined the larger team last.
+# has a rating the teams are not rebuilt: only uneven numbers are evened, by moving
+# those who joined the larger team last.
 #
 # Countdown. For the rest of that countdown the teams are locked: nobody can
 # switch between red and blue, and a spectator who wants to play goes through
@@ -1029,7 +1029,7 @@ class mybalance(iouonegirlPlugin):
             self.ab_log["start"] = info
             if info["guessed"] and not repeat:     # later adjustments are silent
                 if info["guessed"] == len(before):
-                    self.msg("^3qlstats does not answer^7 and nobody has a rating: teams kept.")
+                    self.msg("^3qlstats does not answer^7 and nobody has a rating: teams not rebuilt.")
                 else:
                     self.msg(f"^3qlstats does not answer^7: ^6{info['guessed']}^7 without a rating "
                              f"count as ^6{self.cvar_int('qlx_mybalance_default_rating')}^7.")
@@ -1069,7 +1069,7 @@ class mybalance(iouonegirlPlugin):
         known; pick_odd: there is one, but he is still to be chosen (on ratings).
         Returns ({steam_id: team} for those who play, info for the match log, the
         player who sits out). Without an answer from qlstats it works with what is known.
-        info["mode"]: "kept" (the teams were left as they were), "keep" for a repeat (the
+        info["mode"]: "kept" (the teams were not rebuilt), "keep" for a repeat (the
         smallest change), or else the mode of ab_start_mode."""
         # A repeat comes moments after the last lookup: then only players without a fresh rating are looked up.
         ok = self.ab_fetch_in_time(list(before), gt, refresh=not repeat)
@@ -1186,7 +1186,7 @@ class mybalance(iouonegirlPlugin):
             self.msg("^1Balance incomplete^7: check teams.")
             return
         # One line per match start, later adjustments are silent. Without any rating the
-        # averages say nothing: apply has said that the teams are kept.
+        # averages say nothing: apply has said that the teams are not rebuilt.
         if not info.get("repeat") and info["guessed"] < len(before):
             self.msg(f"^6Balanced^7: ^1{stats['avg_red']} ^7vs ^4{stats['avg_blue']}")
 

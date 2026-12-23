@@ -578,7 +578,9 @@ class Teams(unittest.TestCase):
         m.ab_start_balance()
         drain()
         self.assertEqual([p.team for p in ps], ["red", "red", "blue", "blue"])
-        self.assertEqual(m.msgs, ["^3qlstats does not answer^7 and nobody has a rating: teams kept."])
+        self.assertEqual(
+            m.msgs, ["^3qlstats does not answer^7 and nobody has a rating: teams not rebuilt."]
+        )
         self.assertEqual(m.ab_log["start"]["mode"], "kept")
 
     def test_old_rating_goes_before_the_default_without_qlstats(self):
