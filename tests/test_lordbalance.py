@@ -810,6 +810,20 @@ class RoundActions(unittest.TestCase):
         self.assertEqual(m.msgs[1:], [f"^6Teams^7: {ps[4].name}^7 to spec.",
                                       f"^6Teams^7: swap {ps[0].name}^7/{ps[3].name}^7."])
 
+    def test_nothing_is_announced_that_the_pass_will_not_do(self):
+        # Auto-balance off and nothing scored: only a player seen joining can be picked.
+        m, ps = start([1000, 1000, 1000, 1000, 1000], [1000, 1000])
+        m.cv["qlx_mybalance_autobalance"] = "0"
+        m.run_in_frame = lambda what, fn, *args: fn(*args)
+        m.handle_round_countdown(2)
+        drain()
+        self.assertEqual(m.msgs, [])
+        m.ab_teamjoin[ps[0].steam_id] = time.time()
+        m.handle_round_countdown(3)
+        drain()
+        self.assertEqual(m.msgs, [f"^6Next round^7: spec {ps[0].name}^7."])
+        self.assertEqual([p.team for p in ps], ["spectator"] + ["red"] * 4 + ["blue"] * 2)
+
 
 class Swap(unittest.TestCase):
     def test_swap_uses_the_default_after_one_round_without_qlstats(self):

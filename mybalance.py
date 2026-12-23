@@ -726,37 +726,40 @@ class mybalance(iouonegirlPlugin):
     def announce_round_actions(self, round_number, teams):
         """Say in one chat line what the uneven-teams pass is about to do. A forecast on
         the ratings we have: the pass looks up only players without any rating and
-        decides anew just before the round starts."""
-        red, blue = len(teams["red"]), len(teams["blue"])
-        moves, odd = divmod(abs(red - blue), 2)     # players to move across; one too many?
-        last = self.pick_last(teams)    # the player the first action is expected to hit
-        name = last.name + "^7" if last else None
-        acts = odd and self.odd_action() != "ignore"
+        decides anew just before the round starts.
+
+        The pass's steps are taken on a copy of the teams, each with the pass's own pick,
+        until the numbers are even or nobody can be picked: there the pass stops too."""
+        sim = {"red": list(teams["red"]), "blue": list(teams["blue"])}
+        left_out = set()    # slain or ignored: still on his team, but no longer counted
+        moved = []          # moved across: not swapped back
         actions = []
         named = {}      # what this line says happens to whom: nobody gets a second line for just that
-        if acts:
-            actions.append(f"{self.odd_action()} {name or 'one player'}")
-            if last is not None:
-                named[last.steam_id] = "to spec" if self.odd_action() == "spec" else "slain"
-        if moves:
-            target = "blue" if red > blue else "red"
-            alone = name and moves == 1 and not odd
-            who = name if alone else f"{moves} player{'' if moves == 1 else 's'}"
-            actions.append(f"move {who} to {target}")
-            if alone and last is not None:
+        while True:
+            counted = {team: [p for p in sim[team] if p.steam_id not in left_out] for team in sim}
+            last = self.pick_last(counted)
+            if last is None:
+                break
+            diff = len(counted["red"]) - len(counted["blue"])
+            action = "move" if diff % 2 == 0 else self.odd_action()
+            if action in ("slay", "ignore"):
+                left_out.add(last.steam_id)
+                if action == "slay":
+                    actions.append(f"slay {last.name}^7")
+                    named[last.steam_id] = "slain"
+                continue
+            sim = {team: [p for p in sim[team] if p.steam_id != last.steam_id] for team in sim}
+            if action == "spec":
+                actions.append(f"spec {last.name}^7")
+                named[last.steam_id] = "to spec"
+            else:
+                target = "blue" if diff > 0 else "red"
+                sim[target].append(last)
+                moved.append(last.steam_id)
+                actions.append(f"move {last.name}^7 to {target}")
                 named[last.steam_id] = f"to {target}"
-        swap = None     # with even numbers (now, or after the action above): is one swap coming?
-        if not self.prevent:
-            # The teams as that one action will leave them, if one is enough. Only a move or
-            # a spec ends in a swap check: after a slay, or with "ignore", the pass skips it.
-            sim = {"red": list(teams["red"]), "blue": list(teams["blue"])}
-            skip = ()
-            if last is not None and abs(red - blue) <= 2 and (not odd or self.odd_action() == "spec"):
-                sim[last.team] = [q for q in sim[last.team] if q.steam_id != last.steam_id]
-                if not odd:         # he moves across, and is then not swapped back
-                    sim["blue" if last.team == "red" else "red"].append(last)
-                    skip = (last.steam_id,)
-            swap = self.ab_swap_plan(sim["red"], sim["blue"], skip)
+        # Even numbers end in the swap check, but not after a slay or with "ignore".
+        swap = None if self.prevent or left_out else self.ab_swap_plan(sim["red"], sim["blue"], moved)
         if swap:
             r, b = swap
             actions.append(f"swap {r.name}^7/{b.name}^7")
