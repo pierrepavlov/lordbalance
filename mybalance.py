@@ -100,7 +100,7 @@
 #
 # Waiting line (during the match, and during the countdown once the teams are
 # built; in warmup everyone joins freely). While the teams are even nobody joins
-# alone: a spectator who presses join waits until a second one does, then one
+# alone: a spectator who presses join waits for a second one in line, then one
 # goes to each team. If a spot opens first, the one who has waited longest takes
 # it. A player the plugin had to put in spec is first in line. Only someone who
 # asked within qlx_mybalance_join_window seconds is put in automatically; after
@@ -1862,21 +1862,27 @@ class mybalance(iouonegirlPlugin):
         self.ab_wait_remove(player.steam_id)
 
     def ab_fill_spots(self, prompt=True, skip=None):
-        """A spot is free and someone is waiting for one: he takes it. Returns whether
-        anyone was placed. While an uneven-teams pass is under way only the pass fills
-        spots, with skip: the players it has dealt with (it may just have put one in spec).
+        """A spot is free and someone is waiting for one: he takes it. With even teams
+        two who wait go in together, one to each team. Returns whether anyone was placed.
+        While an uneven-teams pass is under way only the pass fills spots, with skip: the
+        players it has dealt with (it may just have put one in spec).
         prompt: a spot that stays free is announced to those who asked long ago."""
         if (skip is None and self.balance_lock.locked()) or not self.ab_wait_active():
             return False
         fresh, stale = self.ab_wait_list()
         if skip:
             fresh = [p for p in fresh if p.steam_id not in skip]
+        limit = int(self.game.teamsize)     # 0: no limit
         placed = False
         while True:
             teams = self.teams()
             red, blue = len(teams["red"]), len(teams["blue"])
             if red == blue:
-                return placed
+                if len(fresh) < 2 or (limit and red >= limit):
+                    return placed
+                self.ab_pair_in(fresh.pop(0), fresh.pop(0), teams)
+                placed = True
+                continue
             if not fresh:
                 break
             player = fresh.pop(0)

@@ -782,6 +782,13 @@ class WaitingLineFills(unittest.TestCase):
         self.assertEqual([p.team for p in ps[1:]], ["red"] * 3 + ["blue"] * 4 + ["red"])
         self.assertFalse(m.msgs)
 
+    def test_two_waiting_players_go_in_together_while_the_teams_are_even(self):
+        m, ps = start([1000] * 2, [1000] * 2, [1000] * 2)
+        for p in ps[4:]:
+            m.ab_wait_add(p)
+        m.handle_round_countdown(3)
+        self.assertEqual({p.team for p in ps[4:]}, {"red", "blue"})
+
 
 class RoundActions(unittest.TestCase):
     def test_round_one_before_the_late_game_start_is_announced_and_done_once(self):
