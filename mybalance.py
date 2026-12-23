@@ -1041,12 +1041,13 @@ class mybalance(iouonegirlPlugin):
         known; pick_odd: there is one, but he is still to be chosen (on ratings).
         Returns ({steam_id: team} for those who play, info for the match log, the
         player who sits out). Without an answer from qlstats it works with what is known.
-        info["mode"]: "kept" (the teams were left as they were), "keep" for a repeat (the smallest change), or else the mode of ab_start_mode."""
+        info["mode"]: "kept" (the teams were left as they were), "keep" for a repeat (the
+        smallest change), or else the mode of ab_start_mode."""
         # A repeat comes moments after the last lookup: then only players without a fresh rating are looked up.
         ok = self.ab_fetch_in_time(list(before), gt, refresh=not repeat)
         info: BalanceInfo = {
             "mode": "", "reason": "", "ratings_ok": ok, "moved": [], "specced": None,
-            "guessed": 0 if ok else sum((s, gt) not in self.ab_ratings for s in before),
+            "guessed": sum((s, gt) not in self.ab_ratings for s in before),
         }
 
         if pick_odd:
