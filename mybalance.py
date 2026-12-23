@@ -140,9 +140,9 @@
 # ratings).
 #
 # Chat. Kept short: one line when the teams are built; before a round one line
-# when something will happen, and one when it happens unless that line named the
-# player (CTF and TDM: one when the teams become uneven, one when something is
-# done); one line when a !teams suggestion is dropped or something failed.
+# when something will happen, and one when it happens unless that line already
+# said just that (CTF and TDM: one when the teams become uneven, one when something
+# is done); one line when a !teams suggestion is dropped or something failed.
 #
 
 # - set qlx_mybalance_autobalance "1"
@@ -598,7 +598,8 @@ class mybalance(iouonegirlPlugin):
         # included: preferably not moved again, and "moved" in the match log ...
         self.ab_moved = set()
         self.ab_moved_midmatch = set()  # ... and those moved after the match started: never part of a swap
-        self.ab_warned = (0, set())  # (round, steam ids named in the "Next round" line of that round)
+        # (round, {steam_id: what the "Next round" line of that round said happens to him})
+        self.ab_warned = (0, {})
         self.ab_log: MatchLog = self.ab_new_log()
 
         # Auto-balance: the waiting line
@@ -732,18 +733,18 @@ class mybalance(iouonegirlPlugin):
         name = last.name + "^7" if last else None
         acts = odd and self.odd_action() != "ignore"
         actions = []
-        named = set()       # the players this line names; they get no second line when it happens
+        named = {}      # what this line says happens to whom: nobody gets a second line for just that
         if acts:
             actions.append(f"{self.odd_action()} {name or 'one player'}")
             if last is not None:
-                named.add(last.steam_id)
+                named[last.steam_id] = "to spec" if self.odd_action() == "spec" else "slain"
         if moves:
             target = "blue" if red > blue else "red"
             alone = name and moves == 1 and not odd
             who = name if alone else f"{moves} player{'' if moves == 1 else 's'}"
             actions.append(f"move {who} to {target}")
             if alone and last is not None:
-                named.add(last.steam_id)
+                named[last.steam_id] = f"to {target}"
         swap = None     # with even numbers (now, or after the action above): is one swap coming?
         if not self.prevent:
             # The teams as that one action will leave them, if one is enough. Only a move or
@@ -759,7 +760,7 @@ class mybalance(iouonegirlPlugin):
         if swap:
             r, b = swap
             actions.append(f"swap {r.name}^7/{b.name}^7")
-            named.update(p.steam_id for p in swap)
+            named[r.steam_id] = named[b.steam_id] = (r.steam_id, b.steam_id)
         self.ab_warned = (round_number, named)
         if actions:
             self.msg(f"^6Next round^7: {', '.join(actions)}.")
@@ -810,7 +811,7 @@ class mybalance(iouonegirlPlugin):
         self.round_window = None
         # Here and not when the next match starts: its round 1 can begin before game_start arrives.
         self.ab_round = 0
-        self.ab_warned = (0, set())
+        self.ab_warned = (0, {})
         self.prevent = False
         self.prevent_round = None
         self.slayed_round = None
@@ -1430,9 +1431,14 @@ class mybalance(iouonegirlPlugin):
         else:
             self.ab_note_event(player, "plugin_slay", source)
             outcome = "slain"
-        # A line in the chat only if the "Next round" line did not already name him.
-        if not (self.ab_warned[0] == self.ab_round and player.steam_id in self.ab_warned[1]):
+        if not self.ab_announced(player.steam_id, outcome):
             self.msg(f"^6Teams^7: {player.name}^7 {outcome}.")
+
+    def ab_announced(self, sid, outcome):
+        """Did this round's "Next round" line say just that would happen to him? Then
+        there is no second line when it does."""
+        warned_round, warned = self.ab_warned
+        return warned_round == self.ab_round and warned.get(sid) == outcome
 
     def odd_action(self):
         """What happens to the odd player right now: "spec", "slay" or "ignore"."""
@@ -1715,7 +1721,7 @@ class mybalance(iouonegirlPlugin):
         self.ab_moved_midmatch.update((r.steam_id, b.steam_id))
         self.ab_note_event(r, "plugin_swap", "blue", "red")
         self.ab_note_event(b, "plugin_swap", "red", "blue")
-        if not (self.ab_warned[0] == self.ab_round and {r.steam_id, b.steam_id} <= self.ab_warned[1]):
+        if not self.ab_announced(r.steam_id, (r.steam_id, b.steam_id)):
             self.msg(f"^6Teams^7: swap {r.name}^7/{b.name}^7.")
         live[r.steam_id].center_print("You were moved to the blue team")
         live[b.steam_id].center_print("You were moved to the red team")

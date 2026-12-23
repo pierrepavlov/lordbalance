@@ -214,9 +214,9 @@ class MatchHistory(unittest.TestCase):
 
     def test_match_end_forgets_the_last_round_announcement(self):
         m, (p, _) = start([1000], [1000])
-        m.ab_warned = (5, {p.steam_id})
+        m.ab_warned = (5, {p.steam_id: "to spec"})
         m.stop_match()
-        self.assertEqual(m.ab_warned, (0, set()))
+        self.assertEqual(m.ab_warned, (0, {}))
 
 
 class Commands(unittest.TestCase):
@@ -796,6 +796,19 @@ class RoundActions(unittest.TestCase):
         self.assertEqual(m.msgs, [f"^6Next round^7: spec {ps[2].name}^7."])
         m.game_active = True
         self.assertIs(m.pick_last(m.teams()), ps[2])
+
+    def test_a_named_player_who_gets_another_action_is_named_again(self):
+        m, ps = start([1600, 1500, 1400], [1000, 900, 950])
+        m.game.red_score, m.game.blue_score = 2, 1
+        m.ab_dirty = object()
+        m.run_in_frame = lambda what, fn, *args: fn(*args)
+        m.handle_round_countdown(4)
+        self.assertEqual(m.msgs, [f"^6Next round^7: swap {ps[0].name}^7/{ps[4].name}^7."])
+        m.handle_player_disconnect(ps[1], "quit")     # during the countdown
+        del m.people[ps[1].steam_id]
+        drain()
+        self.assertEqual(m.msgs[1:], [f"^6Teams^7: {ps[4].name}^7 to spec.",
+                                      f"^6Teams^7: swap {ps[0].name}^7/{ps[3].name}^7."])
 
 
 class Swap(unittest.TestCase):
