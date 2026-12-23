@@ -530,7 +530,7 @@ class mybalance(iouonegirlPlugin):
         except (ValueError, TypeError) as exc:
             self.logger.warning("Invalid qlx_mybalance_elo_bump_regs: %s", exc)
 
-        self.game_active = self.game.state == "in_progress"
+        self.game_active = self.game.state in ("countdown", "in_progress")    # see match_running
         self.last_action = DEFAULT_LAST_ACTION
         # !prevent (gametypes with rounds): the odd player is left alone through both passes of the next round.
         self.prevent = False
@@ -677,7 +677,7 @@ class mybalance(iouonegirlPlugin):
 
         self.handle_new_game()  # start counting reminders if we are in warmup
 
-        if self.game_active and self.game.type_short in UNEVEN_TIMER_GAMETYPES:
+        if self.match_running() and self.game.type_short in UNEVEN_TIMER_GAMETYPES:
             self.uneven_teams_pass()
 
     # ---- Match and round events ------------------------------------------------
@@ -695,6 +695,7 @@ class mybalance(iouonegirlPlugin):
         self.start_reminders()
 
     def handle_game_countdown(self):
+        self.game_active = True
         self.ab_pending = None      # a start balance still waiting from before is not this countdown's
         if self.ab_enabled():
             self.ab_start_balance()
@@ -879,13 +880,13 @@ class mybalance(iouonegirlPlugin):
         self.clear_check(sid, disconnected=True)
         if player.team not in ("red", "blue"):
             return
-        if self.game_active:
+        if self.match_running():
             self.ab_dirty = object()
         self.ab_drop_suggestion()
         self.ab_roster_changed()
         # Next frame: while this hook runs he still counts as on his team.
         minqlx.next_frame(self.ab_fill_spots)()     # someone who waits takes the free spot
-        if self.game_active and self.game.type_short in UNEVEN_TIMER_GAMETYPES:
+        if self.match_running() and self.game.type_short in UNEVEN_TIMER_GAMETYPES:
             self.uneven_job = None
             minqlx.next_frame(self.uneven_teams_pass)()
 
@@ -905,20 +906,20 @@ class mybalance(iouonegirlPlugin):
             self.ab_newcomers.pop(player.steam_id, None)
             self.ab_fill_spots()    # someone who waits takes the free spot, before the uneven check below
         self.ab_roster_changed()
-        if self.game_active and self.game.type_short in UNEVEN_TIMER_GAMETYPES:
+        if self.match_running() and self.game.type_short in UNEVEN_TIMER_GAMETYPES:
             self.start_uneven_check(player, new)
 
     def ab_track_switch(self, player, old, new):
         """Keep track of a team switch: who joined when (ab_newcomers), that players
         came or went (ab_dirty), and an entry in the match log."""
-        if not self.game_active and not self.ab_locked():
+        if not self.match_running() and not self.ab_locked():
             return
         if old == "spectator" and new in ("red", "blue"):
             # We may already have registered this join when placing a queued player.
             self.ab_newcomers.setdefault(player.steam_id, time.monotonic())
             if self.ab_enabled():
                 self.ab_cache_ratings([player.steam_id])
-        if not self.game_active:
+        if not self.match_running():
             return
         if (old in ("red", "blue")) != (new in ("red", "blue")):     # someone came or went (not a swap)
             if player.steam_id in self.ab_specced:
@@ -1325,14 +1326,14 @@ class mybalance(iouonegirlPlugin):
 
     def run_uneven_check(self, job):
         """The wait is over: run the uneven-teams pass, unless a newer check replaced this one."""
-        if job is self.uneven_job and self.game_active:
+        if job is self.uneven_job and self.match_running():
             self.uneven_job = None
             self.uneven_teams_pass()
 
     def hold_player(self, job, ticks, sid, team, pos):
         """Keep a player at pos until the check runs, one call per tick of 0.1 seconds.
         Stops if he leaves that team: his team_switch then starts a new check."""
-        if job is not self.uneven_job or not self.game_active:
+        if job is not self.uneven_job or not self.match_running():
             return
         if ticks <= 0:
             self.run_uneven_check(job)
@@ -1373,7 +1374,7 @@ class mybalance(iouonegirlPlugin):
             handled_ids = set()     # acted on in this pass: being offered one of them again means no progress
             stuck_diff = None       # team difference before the last move or spec
             for _ in range(PASS_STEPS):
-                if not self.game_active or epoch is not self.ab_epoch:
+                if not self.match_running() or epoch is not self.ab_epoch:
                     return
                 teams = self.teams()
                 if len(teams["red"]) + len(teams["blue"]) <= 1 or self.score_limit_reached():
@@ -1428,7 +1429,7 @@ class mybalance(iouonegirlPlugin):
         the teams or the rules have changed since. Returns whether it was done, or
         "filled" if waiting players took the free spots instead. handled: the players
         this pass has dealt with, who are not put back."""
-        if not self.game_active or epoch is not self.ab_epoch:
+        if not self.match_running() or epoch is not self.ab_epoch:
             return False
         live = self.playing()
         if line_up(live.values()) != line_up(teams["red"] + teams["blue"]):
@@ -1508,7 +1509,7 @@ class mybalance(iouonegirlPlugin):
         lowest score, or whoever joined a team last while nothing has been scored.
 
         Only asked during a match: by the uneven-teams pass, and by the forecast at a round
-        countdown. Not game_active: round 1's countdown comes before the late game_start."""
+        countdown. Not match_running(): round 1's countdown can come before the state turns "in_progress"."""
         if self.ab_enabled():
             return self.ab_pick_player(teams)
 
@@ -1749,7 +1750,7 @@ class mybalance(iouonegirlPlugin):
 
     def apply_swap(self, epoch, window, change, players, swap):
         """Only acknowledge a decision while its countdown and roster are still current."""
-        if (not self.game_active or epoch is not self.ab_epoch or self.prevent or not self.ab_enabled()
+        if (not self.match_running() or epoch is not self.ab_epoch or self.prevent or not self.ab_enabled()
                 or window is not self.round_window or change is not self.ab_dirty):
             return False
         live = self.playing()
@@ -1826,7 +1827,7 @@ class mybalance(iouonegirlPlugin):
 
     def ab_wait_active(self):
         """Do the teams have to stay even right now? (locked for the start, or match running)"""
-        return self.ab_locked() or (self.game_active and self.ab_enabled() and self.game.state == "in_progress")
+        return self.ab_locked() or (self.match_running() and self.ab_enabled())
 
     def ab_wait_list(self):
         """The players who are waiting for a spot, first in line first, as two lists:
@@ -2689,7 +2690,7 @@ class mybalance(iouonegirlPlugin):
     def ab_note_event(self, player, kind, team, old=None):
         """Add an event to the match log. team: where the player is now; for
         "plugin_spec" and "disconnect" the team he left."""
-        if not self.game_active:
+        if not self.match_running():
             return
         self.ab_log["events"].append({
             "t": int(time.time() - self.ab_log["t0"]), "round": self.ab_round, "type": kind,
@@ -2749,6 +2750,13 @@ class mybalance(iouonegirlPlugin):
         game = self.game
         return (game is not None and game.type_short in AB_GAMETYPES
                 and self.cvar_int("qlx_mybalance_autobalance") != 0)
+
+    def match_running(self):
+        """Is a match being played? From the moment the state turns "in_progress" until it
+        ends: game_start and game_end come up to 0.25 s late. game_active, set when the
+        countdown begins and cleared when the match ends, is asked too, because after the
+        end the state still reads "in_progress" until the next warmup."""
+        return self.game_active and self.game.state == "in_progress"
 
     def cvar_int(self, name):
         """An integer cvar of this plugin, or its default if it is not set to a number."""

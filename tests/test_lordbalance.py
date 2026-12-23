@@ -260,6 +260,22 @@ class MatchStartAndReload(unittest.TestCase):
         self.assertEqual(m.lookup.call_count, 1)    # the new plans go by the ratings just fetched
         self.assertEqual(m.ab_balanced, plugin.line_up(m.playing().values()))
 
+    def test_the_match_runs_from_its_real_start_to_its_real_end(self):
+        m, ps = start([1000, 1000], [1000, 1000], [1000], gt="ctf", phase="countdown")
+        m.run_in_frame = lambda what, fn, *args: fn(*args)
+        m.handle_game_countdown()
+        drain()
+        m.game.state = "in_progress"    # game_start comes up to 0.25 s later
+        self.assertEqual(m.handle_team_switch_attempt(ps[0], ps[0].team, "any"), minqlx.RET_STOP_ALL)
+        self.assertEqual(m.handle_team_switch_attempt(ps[4], "spectator", "any"), minqlx.RET_STOP_ALL)
+        m.handle_game_start({})
+        m.game.state = "warmup"     # aborted: game_end comes up to 0.25 s later
+        m.handle_player_disconnect(ps[0], "quit")
+        del m.people[ps[0].steam_id]
+        drain()
+        self.assertEqual([p.team for p in ps[4:]], ["spectator"])
+        self.assertFalse([msg for msg in m.msgs if msg.startswith("^6Teams")])
+
 
 class MatchHistory(unittest.TestCase):
     def test_match_log_keeps_the_balance_and_players_who_left_after_a_round(self):
