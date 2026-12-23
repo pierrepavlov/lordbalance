@@ -101,7 +101,7 @@
 # Waiting line (during the match, and during the countdown once the teams are
 # built; in warmup everyone joins freely). While the teams are even nobody joins
 # alone: a spectator who presses join waits for a second one in line (the chat
-# hears that he waits), then one goes to each team. If a spot opens first, the one who has waited longest takes
+# hears that he waits, and !teams shows the line), then one goes to each team. If a spot opens first, the one who has waited longest takes
 # it. A player the plugin had to put in spec is first in line. Only someone who
 # asked within qlx_mybalance_join_window seconds is put in automatically; after
 # that he is asked to press join again. Players who only watch are never touched.
@@ -1695,7 +1695,8 @@ class mybalance(iouonegirlPlugin):
 
     def cmd_teams(self, player, msg, channel):
         """With auto-balance on, !teams is answered here: with our ratings, and with what
-        this plugin will do anyway, so that no second plugin suggests swaps of its own."""
+        this plugin will do anyway, so that no second plugin suggests swaps of its own.
+        Also who is waiting to join."""
         if not self.ab_enabled():
             return None     # the standard balance plugin answers
         gt = self.game.type_short
@@ -1728,6 +1729,10 @@ class mybalance(iouonegirlPlugin):
         else:
             channel.reply(f"^7No swap planned. One only comes after players come or go, "
                           f"with a difference over {limit}.")
+        if self.ab_wait_active():
+            fresh, stale = self.ab_wait_list()
+            if fresh or stale:      # in the order they get a spot
+                channel.reply("^7Waiting to join: " + "^7, ".join(p.name for p in fresh + stale) + "^7.")
         return minqlx.RET_STOP
 
     def ab_swap(self, epoch, window, teams):

@@ -486,6 +486,12 @@ class Commands(unittest.TestCase):
         self.assertEqual(m.msgs[1], "^6Next round^7: two players swap teams.")
         self.assertEqual([p.team for p in ps], ["red", "red", "blue", "blue"])   # only shown
 
+    def test_teams_shows_who_is_waiting_to_join(self):
+        m, (_r, _b, early, late) = start([1000], [1000], [1000, 1000])
+        m.ab_waiting = [(early.steam_id, time.time() - 600), (late.steam_id, time.time())]
+        m.cmd_teams(None, ["!teams"], m)
+        self.assertEqual(m.msgs[-1], f"^7Waiting to join: {late.name}^7, {early.name}^7.")
+
     def test_teams_is_left_to_the_balance_plugin_without_autobalance(self):
         m, _ps = start([1400], [1100])
         m.cv["qlx_mybalance_autobalance"] = "0"
