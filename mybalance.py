@@ -997,7 +997,7 @@ class mybalance(iouonegirlPlugin):
             if earlier:     # the log keeps how the teams were built before this adjustment
                 info["earlier"] = {k: earlier.get(k) for k in ("mode", "reason", "moved", "specced", "earlier")}
             self.ab_log["start"] = info
-            if info["guessed"]:
+            if info["guessed"] and not repeat:     # later adjustments are silent
                 self.msg(f"^3qlstats does not answer^7: ^6{info['guessed']}^7 without a rating "
                          f"count as ^6{self.cvar_int('qlx_mybalance_default_rating')}^7.")
 

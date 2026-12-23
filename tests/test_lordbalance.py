@@ -506,6 +506,15 @@ class Teams(unittest.TestCase):
         drain()
         self.assertEqual(len(asked), 1)
 
+    def test_countdown_adjustment_does_not_repeat_the_qlstats_line(self):
+        m, people, _asked = self.start_without_qlstats(local=3)
+        m.handle_player_disconnect(people[1], "quit")
+        del m.people[people[1].steam_id]
+        trigger(0.3)
+        drain()
+        self.assertEqual(len(m.ab_balanced), 2)     # the teams were adjusted
+        self.assertEqual(sum("does not answer" in msg for msg in m.msgs), 1)
+
     def test_old_rating_goes_before_the_default_without_qlstats(self):
         m, ps = start([1800, 1700], [900, 800], phase="countdown")
         for key, (rating, games, _) in list(m.ab_ratings.items()):
