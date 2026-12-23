@@ -117,11 +117,12 @@
 # player gets, who is moved or sits out when the numbers are uneven) go in
 # favour of the team that is behind.
 # !teams is answered by this plugin instead of the standard balance plugin: the
-# average ratings, and the swap the next round start will make, if any. It only
-# shows what the plugin does anyway; it never makes a swap of its own. With
-# auto-balance off the balance plugin answers, and its suggestion is dropped
-# whenever the teams change, so a swap worked out for other teams is never
-# carried out.
+# average ratings, and whether the next round start will make a swap (not which
+# one: that is settled at the round start); with uneven numbers, that those are
+# dealt with first. It only shows what the plugin does anyway; it never makes a
+# swap of its own. With auto-balance off the balance plugin answers, and its
+# suggestion is dropped whenever the teams change, so a swap worked out for other
+# teams is never carried out.
 #
 # Joined last. This means: went from spec into a team last. Switching between
 # red and blue does not count. The order is kept across "!reload mybalance". For
@@ -1501,13 +1502,17 @@ class mybalance(iouonegirlPlugin):
             channel.reply("^7The teams are balanced at the start of the match.")
         elif gt not in ROUND_GAMETYPES or limit <= 0:
             channel.reply("^7No swaps during this match.")
+        elif len(teams["red"]) != len(teams["blue"]):
+            channel.reply("^7Uneven teams: the next round start deals with that first (see ^6!last^7), "
+                          "a swap can only come after that.")
+        elif self.prevent and self.prevent_round is None:   # prevent_round is set once its round starts
+            channel.reply("^7No swap at the next round start (^6!prevent^7).")
+        elif self.ab_swap_plan(teams["red"], teams["blue"]):
+            # Not which two: that depends on the score at the round start.
+            channel.reply("^6Next round^7: two players swap teams.")
         else:
-            swap = None if self.prevent else self.ab_swap_plan(teams["red"], teams["blue"])
-            if swap:
-                channel.reply(f"^6Next round^7: swap {swap[0].name}^7/{swap[1].name}^7.")
-            else:
-                channel.reply(f"^7No swap planned. One only comes after players come or go, "
-                              f"with a difference over {limit}.")
+            channel.reply(f"^7No swap planned. One only comes after players come or go, "
+                          f"with a difference over {limit}.")
         return minqlx.RET_STOP_ALL
 
     def ab_swap(self, epoch, window, teams):

@@ -296,7 +296,7 @@ class Commands(unittest.TestCase):
         m.ab_dirty = object()
         m.msgs.clear()
         m.cmd_teams(None, ["!teams"], m)
-        self.assertIn("^6Next round^7: swap", m.msgs[1])
+        self.assertEqual(m.msgs[1], "^6Next round^7: two players swap teams.")
         self.assertEqual([p.team for p in ps], ["red", "red", "blue", "blue"])   # only shown
 
     def test_teams_is_left_to_the_balance_plugin_without_autobalance(self):
@@ -304,6 +304,24 @@ class Commands(unittest.TestCase):
         m.cv["qlx_mybalance_autobalance"] = "0"
         self.assertIsNone(m.cmd_teams(None, ["!teams"], m))
         self.assertFalse(m.msgs)
+
+    def test_teams_with_uneven_numbers_puts_those_first(self):
+        m, _ps = start([1400, 1200, 900], [1100, 1000])
+        m.ab_dirty = object()
+        m.cmd_teams(None, ["!teams"], m)
+        self.assertIn("Uneven teams", m.msgs[1])
+
+    def test_teams_counts_prevent_only_for_the_round_it_holds(self):
+        m, _ps = start([1400, 1200], [1100, 1000])
+        m.ab_dirty = object()
+        m.cmd_prevent_last(None, ["!prevent"], m)
+        m.msgs.clear()
+        m.cmd_teams(None, ["!teams"], m)
+        self.assertIn("!prevent", m.msgs[1])
+        m.handle_round_start(3)     # that round is under way: the next one is not held
+        m.msgs.clear()
+        m.cmd_teams(None, ["!teams"], m)
+        self.assertEqual(m.msgs[1], "^6Next round^7: two players swap teams.")
 
 
 class UnevenCountdown(unittest.TestCase):
