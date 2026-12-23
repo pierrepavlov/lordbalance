@@ -87,7 +87,9 @@
 #       anything else    -> rating only, one of them at random (a result in
 #                           between, mostly new players, no previous match)
 # If qlstats does not answer in time the teams are built anyway, on the ratings that
-# are known; a player without one counts as qlx_mybalance_default_rating.
+# are known; a player without one counts as qlx_mybalance_default_rating. If nobody
+# has a rating the teams are kept: only uneven numbers are evened, by moving those who
+# joined the larger team last.
 #
 # Countdown. For the rest of that countdown the teams are locked: nobody can
 # switch between red and blue, and a spectator who joins gets the team that
@@ -998,8 +1000,11 @@ class mybalance(iouonegirlPlugin):
                 info["earlier"] = {k: earlier.get(k) for k in ("mode", "reason", "moved", "specced", "earlier")}
             self.ab_log["start"] = info
             if info["guessed"] and not repeat:     # later adjustments are silent
-                self.msg(f"^3qlstats does not answer^7: ^6{info['guessed']}^7 without a rating "
-                         f"count as ^6{self.cvar_int('qlx_mybalance_default_rating')}^7.")
+                if info["guessed"] == len(before):
+                    self.msg("^3qlstats does not answer^7 and nobody has a rating: teams kept.")
+                else:
+                    self.msg(f"^3qlstats does not answer^7: ^6{info['guessed']}^7 without a rating "
+                             f"count as ^6{self.cvar_int('qlx_mybalance_default_rating')}^7.")
 
             if sit_out is not None or any(before[sid] != target for sid, target in teams.items()):
                 self.ab_drop_suggestion()
@@ -1057,6 +1062,16 @@ class mybalance(iouonegirlPlugin):
             mode, reason = self.ab_start_mode(sids, gt)
         stats = self.ab_team_stats(before, gt)
         info.update(mode=mode, reason=reason, before=stats)
+
+        # Not a single rating to go on: the teams stay as they are, and if the numbers are
+        # uneven those who joined the larger team last move over.
+        if info["guessed"] == len(before):
+            red = [s for s, team in current.items() if team == "red"]
+            blue = [s for s, team in current.items() if team == "blue"]
+            larger, other = (red, "blue") if len(red) > len(blue) else (blue, "red")
+            larger.sort(key=lambda s: self.ab_teamjoin.get(s, 0))
+            info.update(mode="kept", reason="no ratings, qlstats does not answer")
+            return current | {s: other for s in larger[len(current) // 2:]}, info, odd
 
         # After an even match, teams that already follow the rules and are close enough stay as they are.
         top = [current[s] for s in sids[:4]]
@@ -1141,7 +1156,9 @@ class mybalance(iouonegirlPlugin):
             self.ab_balanced = None     # not what was planned: no lock, and the next countdown starts over
             self.msg("^1Balance incomplete^7: check teams.")
             return
-        if not info.get("repeat"):      # one line per match start; later adjustments are silent
+        # One line per match start, later adjustments are silent. Without any rating the
+        # averages say nothing: apply has said that the teams are kept.
+        if not info.get("repeat") and info["guessed"] < len(before):
             self.msg(f"^6Balanced^7: ^1{stats['avg_red']} ^7vs ^4{stats['avg_blue']}")
 
     def ab_team_stats(self, team_of: Lineup, gt: str) -> TeamStats:

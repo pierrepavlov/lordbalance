@@ -515,6 +515,17 @@ class Teams(unittest.TestCase):
         self.assertEqual(len(m.ab_balanced), 2)     # the teams were adjusted
         self.assertEqual(sum("does not answer" in msg for msg in m.msgs), 1)
 
+    def test_nobody_rated_without_qlstats_keeps_the_teams(self):
+        m, ps = start([0, 0, 0], [0], phase="countdown")
+        m.ab_ratings.clear()
+        m.lookup = Mock(side_effect=plugin.requests.RequestException("down"))
+        m.ab_teamjoin[ps[2].steam_id] = time.time()     # joined red last
+        m.ab_start_balance()
+        drain()
+        self.assertEqual([p.team for p in ps], ["red", "red", "blue", "blue"])
+        self.assertEqual(m.msgs, ["^3qlstats does not answer^7 and nobody has a rating: teams kept."])
+        self.assertEqual(m.ab_log["start"]["mode"], "kept")
+
     def test_old_rating_goes_before_the_default_without_qlstats(self):
         m, ps = start([1800, 1700], [900, 800], phase="countdown")
         for key, (rating, games, _) in list(m.ab_ratings.items()):
