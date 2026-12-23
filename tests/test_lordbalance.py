@@ -48,6 +48,14 @@ class RatingsAndVotes(unittest.TestCase):
         m.cv["qlx_mybalance_autobalance"] = "0"
         self.assertIsNone(m.handle_vote_ended((5, 1), "shuffle", "", True))
 
+    def test_local_rating_counts_while_qlstats_has_not_answered(self):
+        m, (_r, _b, strong, newcomer) = start([1500], [1000], spec=[1300, 500])
+        for p in (strong, newcomer):
+            del m.ab_ratings[p.steam_id, "ca"]
+        m.db[plugin.RATING_KEY.format(strong.steam_id, "ca")] = 2000
+        m.ab_pair_in(strong, newcomer, m.teams())
+        self.assertEqual(strong.team, "blue")
+
 
 class Eligibility(unittest.TestCase):
     def test_limit_commands_change_only_the_temporary_limits(self):

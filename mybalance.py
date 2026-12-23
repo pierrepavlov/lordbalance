@@ -1930,9 +1930,13 @@ class mybalance(iouonegirlPlugin):
     # ---- Ratings ---------------------------------------------------------------
 
     def ab_rating(self, steam_id, gt):
-        """The cached rating, or the default for players we know nothing about."""
+        """The cached rating. A player not cached (qlstats has not answered for him)
+        counts with the rating set with !setrating, or else the default."""
         entry = self.ab_ratings.get((steam_id, gt))
-        return entry[0] if entry else self.cvar_int("qlx_mybalance_default_rating")
+        if entry:
+            return entry[0]
+        local = self.local_rating(steam_id, gt)
+        return self.cvar_int("qlx_mybalance_default_rating") if local is None else local
 
     def ab_has_fresh_rating(self, sid, gt):
         """Do we have a rating for him that is fresh enough to decide on?"""
