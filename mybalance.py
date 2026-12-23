@@ -524,11 +524,13 @@ class mybalance(iouonegirlPlugin):
 
         # Rating limits
         self.kicked = {}       # steam_id -> [name, rating]: flagged by the rating check, for !elokicked
-        # steam_id -> the rating check of his connection: {"gt", "api", "block", "rating"}.
-        # "rating" is missing while the lookup runs, then (elo, games), or None if it failed.
+        # steam_id -> the rating check of his connection: {"gt", "api", "block", "rating", "kick"}.
+        # "rating" is missing while the lookup runs, then (elo, games), or None if it failed;
+        # "kick" is the kick message, added when he is restricted.
         # Callbacks keep the dict and compare it with "is": a newer check is another dict.
-        self.checks = {}
-        self.restricted = {}   # steam_id -> clean name: outside the limits, may only spectate
+        # Kept across "!reload mybalance" with restricted, so that a reload lets nobody out of spec.
+        self.checks = self.ab_kept("checks")
+        self.restricted = self.ab_kept("restricted")   # steam_id -> clean name: outside the limits, may only spectate
         self.muted = set()     # steam ids muted while they wait for their kick
 
         # Tokens that call off delayed and threaded work. A job is handed the token that
@@ -591,6 +593,14 @@ class mybalance(iouonegirlPlugin):
 
         self.exceptions = set()     # steam ids the rating limits never apply to
         self.load_exceptions()
+        # After a reload: the kick timers of the old instance were called off, so the
+        # restricted get new ones, and a check that still waited for qlstats is made again.
+        for sid in [s for s in self.checks if s not in here]:
+            self.clear_check(sid, disconnected=True)
+        self.recheck_ratings([s for s in self.checks if s not in self.restricted])
+        if self.cvar_int("qlx_elo_kick"):
+            for sid in self.restricted:
+                self.schedule_kick(sid, self.checks[sid])
 
         self.add_command("prevent", self.cmd_prevent_last, 2)
         self.add_command("last", self.cmd_last_action, 2, usage="[SLAY|SPEC|IGNORE]")
@@ -813,8 +823,14 @@ class mybalance(iouonegirlPlugin):
         if plugin == self.__class__.__name__:
             self.warmup_reminders = False   # a handle_new_game still on its way must not start them
             self.stop_match()
-            for sid in list(self.checks):
-                self.clear_check(sid)
+            # The checks stay for the next instance. This one's timers and lookups find them
+            # no longer, so they do nothing, and its mutes are lifted.
+            self.checks = {}
+            for sid in self.muted:
+                player = self.player(sid)
+                if player:
+                    player.unmute()
+            self.muted.clear()
 
     # ---- Players leaving and switching teams -----------------------------------
 
@@ -2232,13 +2248,14 @@ class mybalance(iouonegirlPlugin):
             issue, kick_text = "not enough rated games", "Not enough rated games"
         else:
             issue, kick_text = f"rating {elo} is too {reason}", f"Glicko ({elo}) was too {reason}"
+        check["kick"] = f"{kick_text} for this server."
         self.msg(f"^7{player.name}: {issue}. {end}")
         if kick:
-            self.schedule_kick(sid, check, f"{kick_text} for this server.")
+            self.schedule_kick(sid, check)
 
-    def schedule_kick(self, sid, check, kick_text):
-        """Mute the player after 4 seconds and kick him after 21, unless the kick was
-        called off meanwhile (!nokick, an exception, a new rating, he left ...)."""
+    def schedule_kick(self, sid, check):
+        """Mute the player after 4 seconds and kick him after 21 with check["kick"], unless
+        the kick was called off meanwhile (!nokick, an exception, a new rating, he left ...)."""
         def player_to_kick():
             if self.checks.get(sid) is not check:
                 return None
@@ -2271,7 +2288,7 @@ class mybalance(iouonegirlPlugin):
         def kick():
             player = player_to_kick()
             if player:
-                player.kick(kick_text)
+                player.kick(check["kick"])
 
         mute()
         kick()

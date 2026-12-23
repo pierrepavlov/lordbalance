@@ -979,6 +979,24 @@ class RatingUpkeep(unittest.TestCase):
         drain()
         self.assertEqual(len(m.ab_ratings), 4)
 
+    def test_reload_keeps_restricted_players_in_spec_and_their_kick(self):
+        m, (p, saved) = start(spec=[1750, 1800], phase="warmup")
+        for q in (p, saved):
+            m.handle_player_connect(q)
+        drain()
+        m.cmd_nokick(None, ["!nokick", saved.name], m)
+        trigger(4)  # p is muted while he waits for his kick
+        m = self.reload(m)
+        self.assertEqual(p.actions[-1], ("unmute",))
+        self.assertEqual(m.handle_team_switch_attempt(p, "spectator", "red"), minqlx.RET_STOP_ALL)
+        self.assertIsNone(m.handle_team_switch_attempt(saved, "spectator", "red"))
+        # The kick timers of the old instance and of the new one.
+        for task in [t for t in timers if t[0] in (4, 21)]:
+            timers.remove(task)
+            task[1]()
+        self.assertEqual(p.actions[-1][0], "kick")
+        self.assertFalse(any(a[0] in ("mute", "kick") for a in saved.actions))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
