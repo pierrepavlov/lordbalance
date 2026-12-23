@@ -709,10 +709,7 @@ class mybalance(iouonegirlPlugin):
         self.ab_pending = None      # a start balance still waiting from before is not this countdown's
         if self.ab_enabled():
             self.ab_start_balance()
-            # A shuffle vote called in warmup may not pass now and scramble the teams built here.
-            # Configstring 9 holds the vote under way; force_vote is False if there is none.
-            if minqlx.get_configstring(9).partition(" ")[0].lower() == "shuffle" and minqlx.force_vote(False):
-                self.msg("^7Shuffle vote cancelled: auto-balance builds the teams now.")
+            self.cancel_shuffle_vote()  # one called in warmup may not pass now and scramble these teams
         elif self.autoshuffle_on():
             self.ab_job = object()
             self.autoshuffle(self.ab_job)
@@ -991,6 +988,8 @@ class mybalance(iouonegirlPlugin):
             channel.reply(f"^7Auto-balance has been turned ^6{arg}^7.")
             if arg == "on":
                 self.ab_drop_suggestion()   # this plugin answers !teams from now on
+                if self.game.state in ("countdown", "in_progress"):
+                    self.cancel_shuffle_vote()  # called while auto-balance was off: no shuffle now
         elif arg == "now":
             if self.game.type_short not in AB_GAMETYPES:
                 channel.reply("^7Auto-balance does not support this game mode.")
@@ -1327,6 +1326,12 @@ class mybalance(iouonegirlPlugin):
         if self.ab_enabled() and self.game.state in ("countdown", "in_progress"):
             caller.tell("^7Callvote shuffle is only allowed in warmup: auto-balance takes care of the teams.")
             return minqlx.RET_STOP_ALL
+
+    def cancel_shuffle_vote(self):
+        """Call off a shuffle vote under way. Configstring 9 holds the vote; force_vote
+        is False if there is none."""
+        if minqlx.get_configstring(9).partition(" ")[0].lower() == "shuffle" and minqlx.force_vote(False):
+            self.msg("^7Shuffle vote cancelled: auto-balance takes care of the teams.")
 
     def handle_vote_ended(self, votes, vote, args, passed):
         # The balance plugin follows a passed shuffle vote with a balance on its own ratings

@@ -97,6 +97,15 @@ class RatingsAndVotes(unittest.TestCase):
         m.cmd_ratings(None, ["!ratings"], m)
         self.assertEqual(m.msgs[-1], "^7Nobody is on the server.")
 
+    def test_autobalance_on_cancels_a_shuffle_vote_during_the_match(self):
+        m, _ps = start([1000], [1000])
+        m.cv["qlx_mybalance_autobalance"] = "0"
+        with (patch.object(minqlx, "get_configstring", lambda index: "shuffle"),
+              patch.object(minqlx, "force_vote", Mock(return_value=True)) as force_vote):
+            m.cmd_autobalance(None, ["!autobalance", "on"], m)
+        force_vote.assert_called_once_with(False)
+        self.assertIn("Shuffle vote cancelled", m.msgs[-1])
+
 
 class Eligibility(unittest.TestCase):
     def test_limit_commands_change_only_the_temporary_limits(self):
