@@ -220,6 +220,12 @@ class MatchHistory(unittest.TestCase):
 
 
 class Commands(unittest.TestCase):
+    def test_commands_answered_in_the_chat_leave_the_players_line(self):
+        m, (p,) = start([1400])
+        self.assertEqual(m.cmd_teams(None, ["!teams"], m), minqlx.RET_STOP)    # both teams need players
+        self.assertEqual(m.cmd_remrating(None, ["!remrating"], m), minqlx.RET_STOP)    # usage
+        self.assertEqual(m.cmd_setrating(None, ["!setrating", str(p.steam_id), "x"], m), minqlx.RET_STOP)
+
     def test_teams_says_no_swap_comes_while_slay_keeps_the_teams_uneven(self):
         m, _ps = start([1400, 1200, 900], [1100, 1000])
         m.ab_dirty = object()
@@ -230,7 +236,7 @@ class Commands(unittest.TestCase):
 
     def test_balance_is_answered_here_while_autobalance_is_on(self):
         m, _ps = start([1400], [1100])
-        self.assertEqual(m.cmd_balance(None, ["!balance"], m), minqlx.RET_STOP_ALL)
+        self.assertEqual(m.cmd_balance(None, ["!balance"], m), minqlx.RET_STOP)
         self.assertIn("not used", m.msgs[0])
         m.cv["qlx_mybalance_autobalance"] = "0"
         self.assertIsNone(m.cmd_balance(None, ["!balance"], m))
@@ -292,7 +298,7 @@ class Commands(unittest.TestCase):
         )
         Base._loaded_plugins["balance"] = balance
         result = m.cmd_setrating(None, ["!setrating", str(p.steam_id)], m)
-        self.assertEqual(result, minqlx.RET_STOP_ALL)
+        self.assertEqual(result, minqlx.RET_STOP)
         self.assertIn("Usage", m.msgs[-1])
         m.cmd_setrating(None, ["!setrating", str(p.steam_id), "1400"], m)
         self.assertEqual(balance.ratings, {p.steam_id: {}})
@@ -313,7 +319,7 @@ class Commands(unittest.TestCase):
 
     def test_teams_shows_the_swap_the_plugin_will_make(self):
         m, ps = start([1400, 1200], [1100, 1000])
-        self.assertEqual(m.cmd_teams(None, ["!teams"], m), minqlx.RET_STOP_ALL)
+        self.assertEqual(m.cmd_teams(None, ["!teams"], m), minqlx.RET_STOP)
         self.assertEqual(m.msgs[0], "^11300 ^7vs ^41050^7 - DIFFERENCE: ^1250")
         self.assertIn("No swap planned", m.msgs[1])     # nobody came or went
         m.ab_dirty = object()

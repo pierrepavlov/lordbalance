@@ -606,6 +606,8 @@ class mybalance(iouonegirlPlugin):
         self.add_command("autobalance", self.cmd_autobalance, 3, usage="[ON|OFF|NOW]")
         # PRI_HIGH: these answer before, and instead of, the standard balance plugin's commands.
         # So they answer a wrong use themselves (see usage): RET_USAGE would let that plugin's run too.
+        # RET_STOP stops that plugin's command but leaves the player's line in the chat; RET_STOP_ALL
+        # also hides the line, and is only used when the answer goes to him alone (as that plugin does).
         self.add_command(("setrating", "setelo"), self.cmd_setrating, 3, priority=minqlx.PRI_HIGH)
         self.add_command(("getrating", "getelo", "elo"), self.cmd_getrating, priority=minqlx.PRI_HIGH,
                          usage="<id>|<name> [gametype]")
@@ -914,7 +916,7 @@ class mybalance(iouonegirlPlugin):
         if not self.ab_enabled():
             return None     # the standard balance plugin answers
         channel.reply("^6!balance^7 is not used: auto-balance builds the teams at the start of the match.")
-        return minqlx.RET_STOP_ALL
+        return minqlx.RET_STOP
 
     def ab_start_balance(self, manual=False, why=None):
         """Build the teams for the match that is about to start. A start balance that
@@ -1529,7 +1531,7 @@ class mybalance(iouonegirlPlugin):
         teams = self.teams()
         if not teams["red"] or not teams["blue"]:
             channel.reply("^7Both teams need players.")
-            return minqlx.RET_STOP_ALL
+            return minqlx.RET_STOP
         red, blue = (round(sum(self.ab_rating(p.steam_id, gt) for p in teams[team]) / len(teams[team]))
                      for team in ("red", "blue"))
         lead = "^1" if red > blue else "^4"
@@ -1555,7 +1557,7 @@ class mybalance(iouonegirlPlugin):
         else:
             channel.reply(f"^7No swap planned. One only comes after players come or go, "
                           f"with a difference over {limit}.")
-        return minqlx.RET_STOP_ALL
+        return minqlx.RET_STOP
 
     def ab_swap(self, epoch, window, teams):
         """Part of the uneven-teams pass (its thread, at a CA or FT round countdown): the
@@ -1996,7 +1998,7 @@ class mybalance(iouonegirlPlugin):
         rating = parse_rating(msg[2])
         if rating is None:
             channel.reply("Invalid rating.")
-            return minqlx.RET_STOP_ALL
+            return minqlx.RET_STOP
 
         gt = self.game.type_short
         with self.ratings_lock:
@@ -2030,7 +2032,7 @@ class mybalance(iouonegirlPlugin):
         """RET_USAGE for the commands that replace the standard balance plugin's: that
         return value would let its command of the same name run as well."""
         channel.reply(f"^7Usage: ^6{msg[0]} {usage}")
-        return minqlx.RET_STOP_ALL
+        return minqlx.RET_STOP
 
     @staticmethod
     def drop_balance_rating(sid, gt):
