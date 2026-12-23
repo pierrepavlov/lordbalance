@@ -1550,6 +1550,11 @@ class mybalance(iouonegirlPlugin):
             return None
         if len(red) != len(blue) or len(red) < 2:
             return None
+        # ab_swap goes on with the default only after it has waited a round for a missing rating:
+        # before that, a forecast on the default could announce a swap that does not come.
+        missing = any((p.steam_id, gt) not in self.ab_ratings for p in red + blue)
+        if missing and self.ab_swap_failed is not self.ab_dirty:
+            return None
 
         def rating(p):
             return self.ab_rating(p.steam_id, gt)

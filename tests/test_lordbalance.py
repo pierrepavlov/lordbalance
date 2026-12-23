@@ -813,6 +813,19 @@ class Swap(unittest.TestCase):
         self.assertEqual(asked, [])
         self.assertEqual([p.team for p in ps], ["blue", "red", "red", "blue", "spectator"])
 
+    def test_swap_is_only_announced_once_it_no_longer_waits_for_a_rating(self):
+        m, ps = start([1600, 1500], [1000, 0])
+        del m.ab_ratings[ps[3].steam_id, "ca"]
+        m.lookup = Mock(side_effect=plugin.requests.RequestException("down"))
+        m.run_in_frame = lambda what, action, *args: action(*args)
+        m.ab_dirty = object()
+        for round_number, swaps in ((2, False), (3, True)):
+            m.msgs.clear()
+            m.handle_round_countdown(round_number)
+            drain()
+            self.assertEqual(any("swap" in line for line in m.msgs), swaps)
+            self.assertEqual(any(("put", "blue") in p.actions for p in ps), swaps)
+
     def test_slay_announces_no_swap(self):
         m, players = self.newcomer_on_red()
         m.last_action = "slay"
