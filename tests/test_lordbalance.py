@@ -656,6 +656,15 @@ class UnevenCountdown(unittest.TestCase):
 
 
 class JoinsAndSwitches(unittest.TestCase):
+    def test_a_player_who_goes_to_spec_himself_is_not_put_back_from_the_line(self):
+        m, (w, _r, _b1, _b2) = start([1000, 1000], [1000, 1000])
+        m.ab_waiting = [(w.steam_id, time.time())]    # asked before a countdown was called off
+        m.handle_team_switch_attempt(w, "red", "spectator")
+        w.team = "spectator"
+        m.handle_team_switch(w, "red", "spectator")
+        drain()
+        self.assertEqual(w.team, "spectator")
+
     def test_the_chat_hears_nothing_of_a_player_who_got_in_at_once(self):
         m, (_r, _b, first, second) = start([1000], [1000], [1000, 1000])
         m.handle_team_switch_attempt(first, "spectator", "any")

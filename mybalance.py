@@ -104,7 +104,8 @@
 # hears that he waits, and !teams shows the line), then one goes to each team. If a spot opens first, the one who has waited longest takes
 # it. A player the plugin had to put in spec is first in line. Only someone who
 # asked within qlx_mybalance_join_window seconds is put in automatically; after
-# that he is asked to press join again. Players who only watch are never touched.
+# that he is asked to press join again. Players who only watch are never touched:
+# going to spec on his own takes a player out of the line.
 #
 # During the match. The teams stay locked: nobody can switch between red and
 # blue, but a player can go to spec and join again through the waiting line.
@@ -1860,6 +1861,8 @@ class mybalance(iouonegirlPlugin):
 
         The same goes for the rest of the countdown once the start balance has
         built the teams."""
+        if new == "spectator":  # he wants to watch: an old place in line must not put him back in
+            self.ab_wait_remove(player.steam_id)
         if player.steam_id in self.restricted and new in JOIN_REQUESTS:
             player.tell("^6Your rating only allows you to spectate.")
             return minqlx.RET_STOP_ALL
