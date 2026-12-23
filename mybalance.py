@@ -1240,7 +1240,7 @@ class mybalance(iouonegirlPlugin):
             player = self.player(odd)
             if player and player.team == "spectator":
                 info["specced"] = str(odd)
-                player.tell("^7Odd number: you wait in spec and join when one more player does.")
+                player.tell("^7Odd number: you wait in spec, first in line, and join when one more player does.")
         for sid, team in planned.items():
             if before[sid] != team and actual.get(sid) == team:
                 self.ab_moved.add(sid)
@@ -1516,7 +1516,7 @@ class mybalance(iouonegirlPlugin):
                 self.ab_expected.add(player.steam_id)
                 if self.ab_wait_active():   # first in line when a spot opens or another player joins
                     self.ab_wait_add(player, front=True)
-                    player.tell("^7Uneven teams: you wait in spec and join when one more player does.")
+                    player.tell("^7Uneven teams: you wait in spec, first in line, and join when one more player does.")
                 else:
                     player.tell("^7You were moved to spec to even the teams.")
         self.note_team_action(player, action, source, target)
@@ -1898,7 +1898,7 @@ class mybalance(iouonegirlPlugin):
         if not others:                  # even teams: nobody joins alone
             self.ab_wait_add(player)
             self.ab_cache_ratings([player.steam_id])
-            player.tell("^7Teams are even: you join when one more player does.")
+            player.tell("^7Teams are even: you are first in line and join when one more player does.")
             if not known:   # so that other spectators know one more press gets two in
                 self.msg(f"^7{player.name}^7 is waiting to join: when one more player presses join, both get in.")
             self.ab_wait_prompt([w for w in stale if w.steam_id != player.steam_id],

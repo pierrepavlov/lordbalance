@@ -663,6 +663,8 @@ class JoinsAndSwitches(unittest.TestCase):
                                   "when one more player presses join, both get in."])
         m.handle_team_switch_attempt(waiting, "spectator", "any")   # presses again
         self.assertEqual(len(m.msgs), 1)
+        self.assertIn(("tell", "^7Teams are even: you are first in line and join when one more player does."),
+                      waiting.actions)
 
     def test_spot_left_in_ctf_is_filled_before_the_uneven_check(self):
         m, (leaver, _r, _b1, _b2, waiting) = start([1000, 1000], [1000, 1000], [1000], gt="ctf")
