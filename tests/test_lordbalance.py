@@ -539,6 +539,24 @@ class LateEventsAndRaces(unittest.TestCase):
         m.ab_newcomers = Racy({newcomer.steam_id: 1.0})
         self.assertIsNotNone(m.pick_last(m.teams()))
 
+    def test_workers_that_find_the_next_map_loading_stop_quietly(self):
+        m, (_r, b) = start([1000], [1000])
+        m.ab_dirty = object()
+        del m.ab_ratings[b.steam_id, "ca"]
+        lookup = m.lookup
+
+        def map_loads(*args, **kwargs):     # while qlstats answers the swap check
+            m.game = None
+            return lookup(*args, **kwargs)
+
+        m.lookup = map_loads
+        with self.assertNoLogs(m.logger, level="ERROR"):
+            m.handle_round_countdown(2)
+            drain()
+            m.ab_cache_ratings([b.steam_id])
+            m.uneven_teams_pass()
+            drain()
+
 
 class UnevenCountdown(unittest.TestCase):
     def test_team_change_that_evens_the_teams_cancels_the_check(self):

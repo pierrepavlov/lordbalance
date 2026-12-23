@@ -505,8 +505,10 @@ class mybalance(iouonegirlPlugin):
     effect at once: self.teams() is always current, a team_switch hook may lag (and
     gets None for a player who has left the server since).
 
-    Workers and Redis calls log their own failures. Hooks on the main thread need
-    no guards against a player leaving halfway: that cannot happen there.
+    Workers and Redis calls log their own failures; a worker that fails while the
+    next map loads (there is no game then) stops quietly, as its match is over.
+    Hooks on the main thread need no guards against a player leaving halfway: that
+    cannot happen there.
     """
 
     def __init__(self):
@@ -1443,6 +1445,10 @@ class mybalance(iouonegirlPlugin):
             else:
                 self.echo("balancing stopped after retry limit (manual switches?)")
                 return
+        except Exception:
+            if self.game is not None:
+                raise
+            return      # no game: the next map has begun to load, so this match is over
         finally:
             self.balance_lock.release()
             if self.pass_again:
@@ -1726,7 +1732,8 @@ class mybalance(iouonegirlPlugin):
             swap = self.ab_swap_plan(red, blue)
             self.run_in_frame("swap", self.apply_swap, epoch, window, change, red + blue, swap)
         except Exception:
-            self.logger.exception("Swap check failed")
+            if self.game is not None:   # no game: the next map has begun to load, the match is over
+                self.logger.exception("Swap check failed")
 
     def ab_swap_plan(self, red, blue, skip=()):
         """The numbers are even, but did the comings and goings leave one team clearly
@@ -2081,7 +2088,8 @@ class mybalance(iouonegirlPlugin):
         try:
             self.ab_fetch_ratings(steam_ids, self.game.type_short)
         except Exception:
-            self.logger.exception("Could not cache player ratings")
+            if self.game is not None:   # no game: a map is loading, what is missing is looked up later
+                self.logger.exception("Could not cache player ratings")
 
     @staticmethod
     def lookup(ids, gt, api, timeout=REQUEST_TIMEOUT, skip_untracked=False, untracked_ids=None):
