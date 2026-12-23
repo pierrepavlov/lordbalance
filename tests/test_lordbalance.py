@@ -1006,6 +1006,13 @@ class RatingUpkeep(unittest.TestCase):
         self.assertEqual(result, minqlx.RET_STOP_ALL)
         self.assertEqual(admin.actions, [("tell", "Sorry, but no players matched your tokens: 5.")])
 
+    def test_equally_rated_players_do_not_trade_places(self):
+        m, ps = start([1200, 500], [500, 500], phase="countdown")
+        m.ab_prev_match = {"red": 10, "blue": 9, "gametype": "ca", "teams": plugin.line_up(ps)}
+        m.handle_game_countdown()
+        drain()
+        self.assertFalse([a for p in ps for a in p.actions if a[0] == "put"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

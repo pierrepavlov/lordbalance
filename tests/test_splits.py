@@ -31,9 +31,16 @@ def check(ratings, exact, r):
     current = {i: r.choice(["red", "blue"]) for i in sids}
     previous = {i: r.choice(["red", "blue"]) for i in sids}
     for mode in ("mix", "keep", "random"):
-        result, gap, level = plugin.choose_team_split(opts, sids, mode, current, previous, rng=r)
+        result, gap, level = plugin.choose_team_split(
+            opts, sids, ratings, mode, current, previous, rng=r
+        )
         assert sorted(result) == sids and list(result.values()).count("red") == n // 2
-        assert result[0] != result[1] and (n == 2 or sum(result[i] == "red" for i in range(4)) == 2)
+        # One of the splits, by rating: in keep mode equally rated players stay put.
+        red = sorted(ratings[i] for i in sids if result[i] == "red")
+        assert any(
+            red in (sorted(ratings[i] for i in t), sorted(ratings[i] for i in sids if i not in t))
+            for t, _, _ in opts
+        )
         assert (
             abs(sum((1 if result[i] == "red" else -1) * ratings[i] for i in sids) / (n // 2)) == gap
         )

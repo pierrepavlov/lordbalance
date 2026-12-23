@@ -424,11 +424,12 @@ def gap_value(red_gap, trailing):
     return abs(red_gap) + (LEVEL_TOLERANCE if favours_leader else 0)
 
 
-def choose_team_split(options, sids, mode, current, previous, rng=random):
+def choose_team_split(options, sids, ratings, mode, current, previous, rng=random):
     """Pick one of the equally good splits and give the teams their colours.
 
     options:  result of find_team_splits
-    sids:     steam ids in the same order as the ratings (highest rated first)
+    sids:     steam ids in the same order as ratings (highest rated first)
+    ratings:  the ratings options were found for
     mode:     "keep" (closest to the current teams), "mix" (spread the previous
               teams as evenly as possible) or "random"
     current:  {steam_id: "red"|"blue"} as the teams stand now
@@ -441,9 +442,22 @@ def choose_team_split(options, sids, mode, current, previous, rng=random):
         out = []
         for a_colour, b_colour in (("red", "blue"), ("blue", "red")):
             teams = {sid: a_colour if i in members else b_colour for i, sid in enumerate(sids)}
+            if mode == "keep":
+                stay_put(teams)
             moved = sum(1 for sid, team in teams.items() if current.get(sid) != team)
             out.append((moved, teams))
         return out
+
+    def stay_put(teams):
+        """Equal ratings are in steam id order, so a split can have two equally rated
+        players trade places for nothing: they stay where they are."""
+        to_blue = [i for i, sid in enumerate(sids) if current.get(sid) == "red" and teams[sid] == "blue"]
+        for i, sid in enumerate(sids):
+            if current.get(sid) == "blue" and teams[sid] == "red":
+                same = next((j for j in to_blue if ratings[j] == ratings[i]), None)
+                if same is not None:
+                    to_blue.remove(same)
+                    teams[sid], teams[sids[same]] = "blue", "red"
 
     def fewest_moves(team_a):
         return min(moved for moved, _ in colourings(team_a))
@@ -1110,9 +1124,10 @@ class mybalance(iouonegirlPlugin):
             info["mode"] = "kept"
             return current, info, odd
 
-        options = find_team_splits([self.ab_rating(s, gt) for s in sids])
+        ratings = [self.ab_rating(s, gt) for s in sids]
+        options = find_team_splits(ratings)
         previous = self.ab_prev_match["teams"] if self.ab_prev_match else {}
-        teams, _, _ = choose_team_split(options, sids, mode, current, previous)
+        teams, _, _ = choose_team_split(options, sids, ratings, mode, current, previous)
         info["options"] = len(options)
         return teams, info, odd
 
