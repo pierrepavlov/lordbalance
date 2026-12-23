@@ -63,7 +63,9 @@
 #
 # Match start. Once, during the countdown, the teams are rebuilt on rating:
 #   * equal numbers on both teams; with an odd number the player who joined
-#     last waits in spec
+#     last waits in spec, except the one who sat out the previous match start:
+#     then the next most recent joiner does (he rejoins in warmup and would
+#     otherwise sit out every time)
 #   * the two highest rated players never share a team, the top four split 2-2
 #   * aim for an average rating gap of 5 or less, using a bounded search above 20 players
 #   * of the splits that pass, the one with the most even levels wins: best vs
@@ -530,6 +532,8 @@ class mybalance(iouonegirlPlugin):
         kept = self.ab_kept("reload")
         match = kept if self.game_active else {}
         self.last_action = kept.get("last_action", DEFAULT_LAST_ACTION)
+        self.ab_sat_out = kept.get("sat_out")   # who sat out the previous match start
+        self.ab_sit_out = None                  # who sits out the match about to start
         # !prevent (gametypes with rounds): the odd player is left alone through both passes of the next round.
         self.prevent = match.get("prevent", False)
         self.prevent_round = match.get("prevent_round")
@@ -699,6 +703,7 @@ class mybalance(iouonegirlPlugin):
             self.cancel_shuffle_vote()  # one called in warmup may not pass now and scramble these teams
 
     def handle_game_start(self, data):
+        self.ab_sat_out = self.ab_sit_out
         if self.ab_pending is not None and self.ab_pending is self.ab_job:
             if self.ab_pending_repeat:
                 # Someone came or went in the last moment of the countdown: round 1 takes care of it.
@@ -850,7 +855,7 @@ class mybalance(iouonegirlPlugin):
             # For the next instance after a "!reload mybalance" (see __init__); the teams
             # of a countdown are not kept locked.
             self.ab_kept("reload").update(
-                last_action=self.last_action, prevent=self.prevent, prevent_round=self.prevent_round,
+                last_action=self.last_action, sat_out=self.ab_sat_out, prevent=self.prevent, prevent_round=self.prevent_round,
                 slayed_round=self.slayed_round, dirty=self.ab_dirty, moved=self.ab_moved,
                 moved_midmatch=self.ab_moved_midmatch, waiting=self.ab_waiting)
             self.stop_match()
@@ -1092,6 +1097,7 @@ class mybalance(iouonegirlPlugin):
             for sid, target in teams.items():
                 if before[sid] != target:
                     live[sid].put(target)
+            self.ab_sit_out = sit_out
             self.ab_balanced = dict(teams)      # from here on the teams are locked for the countdown
             self.ab_report(before, teams, sit_out, gt, info)
 
@@ -1101,11 +1107,13 @@ class mybalance(iouonegirlPlugin):
 
     def ab_odd_one_out(self, current):
         """With an odd number of players one sits out. Returns (his steam id, False):
-        the one who went from spec into a team last. Or (None, True) if nobody was seen
-        joining: ab_plan then chooses on ratings, never on a place in a list."""
+        the one who went from spec into a team last, but not the one who sat out the previous
+        match start. Or (None, True) if nobody was seen joining: ab_plan then chooses on
+        ratings, never on a place in a list."""
         if len(current) % 2 == 0:
             return None, False
-        last = max(current.values(), key=lambda p: (self.ab_join_time(p), p.steam_id))
+        others = [p for p in current.values() if p.steam_id != self.ab_sat_out]
+        last = max(others, key=lambda p: (self.ab_join_time(p), p.steam_id))
         if self.ab_join_time(last) > 0:
             return last.steam_id, False
         return None, True

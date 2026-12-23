@@ -353,6 +353,32 @@ class MatchHistory(unittest.TestCase):
         self.assertEqual(low.team, "spectator")
         self.assertEqual(m.ab_log["start"]["odd_sid"], str(low.steam_id))
 
+    def test_the_odd_player_who_sat_out_the_last_start_is_not_chosen_again(self):
+        m, ps = start([1000] * 4, [1000] * 5, phase="warmup")
+        for i, p in enumerate(ps):
+            m.ab_teamjoin[p.steam_id] = 100 + i
+        sat_out = []
+        for match in range(4):
+            m.game.state = "countdown"
+            m.handle_game_countdown()
+            drain()
+            out = next(p for p in ps if p.team == "spectator")
+            sat_out.append(out)
+            m.game.state = "in_progress"
+            m.handle_game_start({})
+            m.stop_match()
+            m.game.state = "warmup"
+            out.team = "red"        # he rejoins in warmup and so joined last again
+            m.ab_teamjoin[out.steam_id] = 200 + match
+        self.assertEqual([p.steam_id for p in sat_out],
+                         [ps[8].steam_id, ps[7].steam_id, ps[8].steam_id, ps[7].steam_id])
+
+    def test_the_one_who_sat_out_is_kept_across_a_reload(self):
+        m, ps = start([1000] * 4, [1000] * 5, phase="warmup")
+        m.ab_sat_out = ps[8].steam_id
+        m.handle_unload("mybalance")
+        self.assertEqual(minqlx._mybalance_kept["reload"]["sat_out"], ps[8].steam_id)
+
     def test_match_end_forgets_the_last_round_announcement(self):
         m, (p, _) = start([1000], [1000])
         m.ab_warned = (5, {p.steam_id: "to spec"})
