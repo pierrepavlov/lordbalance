@@ -117,6 +117,7 @@ class FakeMinqlx(ModuleType):
     PRI_HIGH, RET_USAGE, RET_STOP_ALL, RET_STOP = range(1, 5)
     RET_STOP_EVENT = 5
     CHAT_CHANNEL = Obj(reply=print)
+    NonexistentPlayerError = type("NonexistentPlayerError", (Exception,), {})
 
     def __init__(self):
         super().__init__("minqlx")

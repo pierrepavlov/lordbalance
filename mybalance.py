@@ -2149,7 +2149,11 @@ class mybalance(iouonegirlPlugin):
             sid = int(query)
             target = self.player(sid)
             return sid, target.name if target else str(sid)
-        target = self.find_by_name_or_id(player, query)
+        try:
+            target = self.find_by_name_or_id(player, query)
+        except minqlx.NonexistentPlayerError:    # a client id with nobody in that slot
+            player.tell(f"Sorry, but no players matched your tokens: {query}.")
+            return None, None
         if not target:
             return None, None
         return target.steam_id, target.name

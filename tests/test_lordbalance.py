@@ -997,6 +997,13 @@ class RatingUpkeep(unittest.TestCase):
         self.assertEqual(p.actions[-1][0], "kick")
         self.assertFalse(any(a[0] in ("mute", "kick") for a in saved.actions))
 
+    def test_client_id_of_an_empty_slot_is_an_unknown_player(self):
+        m, (admin,) = start(spec=[1000])
+        m.find_by_name_or_id = Mock(side_effect=minqlx.NonexistentPlayerError)
+        result = m.cmd_setrating(admin, ["!setrating", "5", "1500"], m)
+        self.assertEqual(result, minqlx.RET_STOP_ALL)
+        self.assertEqual(admin.actions, [("tell", "Sorry, but no players matched your tokens: 5.")])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
