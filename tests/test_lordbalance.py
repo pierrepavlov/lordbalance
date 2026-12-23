@@ -220,6 +220,16 @@ class MatchHistory(unittest.TestCase):
 
 
 class Commands(unittest.TestCase):
+    def test_ratings_shows_the_ratings_autobalance_goes_by(self):
+        m, (r, b, s) = start([1400], [1100], spec=[900])
+        del m.ab_ratings[b.steam_id, "ca"]
+        self.assertEqual(m.cmd_ratings(None, ["!ratings"], m), minqlx.RET_STOP)
+        self.assertEqual(m.msgs, [f"{r.name}: ^11400^7", f"{b.name}: ^4500^7", f"{s.name}: 900^7"])
+        drain()     # the missing rating is looked up for the next time
+        self.assertEqual(m.ab_rating(b.steam_id, "ca"), 1100)
+        m.cv["qlx_mybalance_autobalance"] = "0"
+        self.assertIsNone(m.cmd_ratings(None, ["!ratings"], m))
+
     def test_commands_answered_in_the_chat_leave_the_players_line(self):
         m, (p,) = start([1400])
         self.assertEqual(m.cmd_teams(None, ["!teams"], m), minqlx.RET_STOP)    # both teams need players

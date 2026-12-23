@@ -125,8 +125,9 @@
 # one: that is settled at the round start); with uneven numbers, whether they are
 # evened first (with !last slay or ignore they are not, and no swap comes). It
 # only shows what the plugin does anyway; it never makes a swap of its own.
-# !balance only gets a line that the teams are built at the match start. With
-# auto-balance off the balance plugin answers, and its
+# !balance only gets a line that the teams are built at the match start, and
+# !ratings lists the ratings auto-balance goes by (the default for a player
+# without one). With auto-balance off the balance plugin answers, and its
 # suggestion is dropped whenever the teams change or auto-balance is turned on,
 # so a swap worked out for other teams, or on other ratings, is never carried out.
 #
@@ -614,6 +615,7 @@ class mybalance(iouonegirlPlugin):
         self.add_command(("remrating", "remelo"), self.cmd_remrating, 3, priority=minqlx.PRI_HIGH)
         self.add_command(("teams", "teens"), self.cmd_teams, priority=minqlx.PRI_HIGH)
         self.add_command("balance", self.cmd_balance, 1, priority=minqlx.PRI_HIGH)
+        self.add_command(("ratings", "elos", "selo"), self.cmd_ratings, priority=minqlx.PRI_HIGH)
         self.add_command("belo", self.cmd_belo, usage="<id>|<name> [gametype]")
 
         self.add_hook("team_switch", self.handle_team_switch)
@@ -2093,6 +2095,22 @@ class mybalance(iouonegirlPlugin):
             channel.reply(f"{name} ^7{gt.upper()} | {' ^7| '.join(parts)}")
 
         reply()
+
+    def cmd_ratings(self, player, msg, channel):
+        """With auto-balance on, !ratings is answered here: the ratings auto-balance goes by,
+        the default for a player we have none for. Those are looked up for the next time."""
+        if not self.ab_enabled():
+            return None     # the standard balance plugin answers
+        gt = self.game.type_short
+        missing = [p.steam_id for p in self.players() if (p.steam_id, gt) not in self.ab_ratings]
+        if missing:
+            self.ab_cache_ratings(missing)
+        teams = self.teams()
+        for team, colour in (("red", "^1"), ("blue", "^4"), ("spectator", "")):
+            ratings = sorted(((self.ab_rating(p.steam_id, gt), p.clean_name) for p in teams[team]), reverse=True)
+            if ratings:
+                channel.reply(", ".join(f"{name}: {colour}{rating}^7" for rating, name in ratings))
+        return minqlx.RET_STOP
 
     def resolve_target(self, player, query):
         """(steam_id, name) for a command argument: a steam id, a client id or a name.
