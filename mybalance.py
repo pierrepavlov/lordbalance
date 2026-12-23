@@ -614,9 +614,15 @@ class mybalance(iouonegirlPlugin):
         self.load_exceptions()
         # After a reload: the kick timers of the old instance were called off, so the
         # restricted get new ones, and a check that still waited for qlstats is made again.
+        # A restricted player who joined a team while the plugin was not loaded goes back to spec.
         for sid in [s for s in self.checks if s not in here]:
             self.clear_check(sid, disconnected=True)
         self.recheck_ratings([s for s in self.checks if s not in self.restricted])
+        for sid in self.restricted:
+            player = self.player(sid)
+            if player.team in ("red", "blue", "free"):
+                player.put("spectator")
+                player.tell("^6Your rating only allows you to spectate.")
         if self.cvar_int("qlx_elo_kick"):
             for sid in self.restricted:
                 self.schedule_kick(sid, self.checks[sid])

@@ -56,6 +56,14 @@ class RatingsAndVotes(unittest.TestCase):
         m.ab_pair_in(strong, newcomer, m.teams())
         self.assertEqual(strong.team, "blue")
 
+    def test_restricted_player_who_joined_while_unloaded_goes_back_to_spec(self):
+        m, (p,) = start(spec=[1750], phase="warmup")
+        m.handle_player_connect(p)
+        drain()
+        p.team = "red"      # joined while mybalance was not loaded
+        RatingUpkeep.reload(m)
+        self.assertEqual(p.team, "spectator")
+
 
 class Eligibility(unittest.TestCase):
     def test_limit_commands_change_only_the_temporary_limits(self):
