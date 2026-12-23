@@ -212,10 +212,10 @@ class MatchHistory(unittest.TestCase):
         self.assertEqual(low.team, "spectator")
         self.assertEqual(m.ab_log["start"]["odd_sid"], str(low.steam_id))
 
-    def test_new_match_forgets_the_last_round_announcement(self):
+    def test_match_end_forgets_the_last_round_announcement(self):
         m, (p, _) = start([1000], [1000])
         m.ab_warned = (5, {p.steam_id})
-        m.ab_new_match()
+        m.stop_match()
         self.assertEqual(m.ab_warned, (0, set()))
 
 
@@ -769,6 +769,23 @@ class Teams(unittest.TestCase):
         m.handle_game_start({})
         trigger(60)
         self.assertFalse(m.msgs)
+
+
+class RoundActions(unittest.TestCase):
+    def test_round_one_before_the_late_game_start_is_announced_and_done_once(self):
+        m, ps = start([1000, 1000], [1000], phase="countdown")
+        m.cv["qlx_mybalance_autobalance"] = "0"
+        m.last_action = "slay"
+        m.run_in_frame = lambda what, fn, *args: fn(*args)
+        m.ab_teamjoin[ps[1].steam_id] = time.time()     # joined last
+        m.game.state = "in_progress"
+        m.handle_round_countdown(1)
+        m.handle_game_start({})     # comes up to 0.25 s after round 1's countdown began
+        drain()
+        m.handle_round_start(1)
+        drain()
+        self.assertEqual(m.msgs, [f"^6Next round^7: slay {ps[1].name}^7."])
+        self.assertEqual([e["round"] for e in m.ab_log["events"]], [1])
 
 
 class Swap(unittest.TestCase):

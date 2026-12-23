@@ -808,6 +808,9 @@ class mybalance(iouonegirlPlugin):
         it, and forget the teams that were built for it."""
         self.ab_epoch = object()
         self.round_window = None
+        # Here and not when the next match starts: its round 1 can begin before game_start arrives.
+        self.ab_round = 0
+        self.ab_warned = (0, set())
         self.prevent = False
         self.prevent_round = None
         self.slayed_round = None
@@ -829,8 +832,6 @@ class mybalance(iouonegirlPlugin):
             self.ab_moved = set()
         self.ab_moved_midmatch = set()
         self.ab_newcomers.clear()
-        self.ab_round = 0
-        self.ab_warned = (0, set())
         self.ab_log = self.ab_new_log()
 
     def handle_unload(self, plugin):
