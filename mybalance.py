@@ -684,8 +684,8 @@ class mybalance(iouonegirlPlugin):
 
     def announce_round_actions(self, round_number, teams):
         """Say in one chat line what the uneven-teams pass is about to do. A forecast on
-        the ratings we have, old ones too: the pass looks those up again and decides
-        anew just before the round starts."""
+        the ratings we have: the pass looks up only players without any rating and
+        decides anew just before the round starts."""
         red, blue = len(teams["red"]), len(teams["blue"])
         moves, odd = divmod(abs(red - blue), 2)     # players to move across; one too many?
         last = self.pick_last(teams)    # the player the first action is expected to hit
@@ -1525,13 +1525,14 @@ class mybalance(iouonegirlPlugin):
                 return
             red, blue = list(teams["red"]), list(teams["blue"])
             gt = self.game.type_short
-            # Ratings do not change during a match (qlstats updates them when one ends), so
-            # only a newcomer whose lookup when he joined has not come back is looked up.
+            # Ratings do not change during a match (qlstats updates them when one ends), so only
+            # players without any are looked up: a newcomer whose lookup when he joined has not
+            # come back, or a player who counted as the default at the start while qlstats was down.
             missing = [p.steam_id for p in red + blue if (p.steam_id, gt) not in self.ab_ratings]
             ok = self.ab_fetch_ratings(missing, gt, timeout=2)
             if not ok and self.ab_swap_failed is not change:
                 self.ab_swap_failed = change
-                return                      # no rating for a newcomer yet: look again next round, then go without
+                return                      # still a rating missing: look again next round, then go without
             if window is not self.round_window or change is not self.ab_dirty:
                 return
             swap = self.ab_swap_plan(red, blue)
