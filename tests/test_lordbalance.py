@@ -557,6 +557,35 @@ class LateEventsAndRaces(unittest.TestCase):
             m.uneven_teams_pass()
             drain()
 
+    def test_late_events_neither_undo_nor_repeat_what_the_plugin_did_since(self):
+        m, ps = start([1000] * 4, [1000], [1000, 1000])
+        earlier, joiner = ps[5:]
+        m.run_in_frame = lambda what, fn, *args: fn(*args)
+        for p in (earlier, joiner):
+            m.handle_team_switch_attempt(p, "spectator", "any")     # 4v1: both take a spot on blue
+        self.assertTrue(m.ab_dirty)     # a change for the swap check at once
+        m.handle_round_countdown(2)     # the latest newcomer sits out, a red is moved across
+        drain()
+        for p, old, new in ((earlier, "spectator", "blue"), (joiner, "spectator", "blue"),
+                            (joiner, "blue", "spectator")):    # their team_switch events come only now
+            m.handle_team_switch(p, old, new)
+        self.assertEqual(m.ab_waiting[0][0], joiner.steam_id)
+        self.assertIsNone(m.ab_dirty)
+
+    def test_a_join_just_before_the_countdown_is_seen_but_no_newcomer(self):
+        m, ps = start([1000, 1000], [1000], [1000, 1000], phase="warmup")
+        early, last = ps[3:]
+        m.handle_team_switch_attempt(early, "spectator", "blue")
+        m.handle_team_switch_attempt(last, "spectator", "red")
+        early.team, last.team = "blue", "red"
+        m.game.state = "countdown"
+        m.handle_game_countdown()
+        drain()
+        m.handle_team_switch(early, "spectator", "blue")    # their team_switch events come only now
+        m.handle_team_switch(last, "spectator", "red")
+        self.assertEqual(last.team, "spectator")    # odd number: who joined last waits
+        self.assertNotIn(early.steam_id, m.ab_newcomers)
+
 
 class UnevenCountdown(unittest.TestCase):
     def test_team_change_that_evens_the_teams_cancels_the_check(self):

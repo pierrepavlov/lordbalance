@@ -602,9 +602,10 @@ class mybalance(iouonegirlPlugin):
         # Someone came or went mid-match and the swap check has not looked at it yet: a new
         # object for each such change, so that a worker cannot clear a newer one. Else None.
         self.ab_dirty = match.get("dirty")
-        # Put in spec by the uneven-teams pass, team_switch not seen yet. Their leaving
-        # answers a change already flagged in ab_dirty, so it is no new change.
-        self.ab_specced = set()
+        # Put in spec by the uneven-teams pass or placed from the waiting line, team_switch
+        # not seen yet: that change is already flagged in ab_dirty (or answers one there),
+        # so his team_switch is no new change.
+        self.ab_expected = set()
         # steam ids the plugin moved to the other team for this match, the start balance
         # included: preferably not moved again, and "moved" in the match log ...
         self.ab_moved = match.get("moved", set())
@@ -850,7 +851,7 @@ class mybalance(iouonegirlPlugin):
         self.ab_recheck = None
         self.ab_balanced = None
         self.ab_dirty = None
-        self.ab_specced.clear()
+        self.ab_expected.clear()
         self.ab_waiting = []        # warmup: everyone joins freely again
         self.game_active = False
 
@@ -888,7 +889,7 @@ class mybalance(iouonegirlPlugin):
         self.ab_note_event(player, "disconnect", player.team)
         self.ab_teamjoin.pop(sid, None)
         self.ab_newcomers.pop(sid, None)
-        self.ab_specced.discard(sid)
+        self.ab_expected.discard(sid)
         self.ab_wait_remove(sid)
         self.clear_check(sid, disconnected=True)
         if player.team in ("red", "blue"):
@@ -913,42 +914,51 @@ class mybalance(iouonegirlPlugin):
             if old in ("red", "blue") and new not in ("red", "blue"):
                 self.ab_spot_left()
             return
-        if new in ("red", "blue", "free") and player.steam_id in self.restricted:
+        # The event can come after the plugin has moved him again, so it goes by the team
+        # he is in now (minqlx looks him up as it passes the event on). Back on the team
+        # he left: the event of his way back follows.
+        team = player.team
+        if team == old:
+            return
+        if team in ("red", "blue", "free") and player.steam_id in self.restricted:
             player.put("spectator")
             player.tell("^6Your rating only allows you to spectate.")
             return
 
         self.ab_drop_suggestion()
-        self.ab_track_switch(player, old, new)
-        if new in ("red", "blue") and old not in ("red", "blue"):
+        self.ab_track_switch(player, old, team)
+        if team in ("red", "blue") and old not in ("red", "blue"):
             self.ab_teamjoin[player.steam_id] = time.time()
-        if new in ("red", "blue"):
+        if team in ("red", "blue"):
             self.ab_wait_remove(player.steam_id)
         elif old in ("red", "blue"):
             self.ab_newcomers.pop(player.steam_id, None)
             self.ab_fill_spots()    # someone who waits takes the free spot, before the uneven check below
         self.ab_roster_changed()
         if self.match_running() and self.game.type_short in UNEVEN_TIMER_GAMETYPES:
-            self.start_uneven_check(player, new)
+            self.start_uneven_check(player, team)
 
-    def ab_track_switch(self, player, old, new):
+    def ab_track_switch(self, player, old, team):
         """Keep track of a team switch: who joined when (ab_newcomers), that players
-        came or went (ab_dirty), and an entry in the match log."""
+        came or went (ab_dirty), and an entry in the match log. team: where he is now."""
         if not self.match_running() and not self.ab_locked():
             return
-        if old == "spectator" and new in ("red", "blue"):
-            # We may already have registered this join when placing a queued player.
-            self.ab_newcomers.setdefault(player.steam_id, time.monotonic())
+        sid = player.steam_id
+        if old == "spectator" and team in ("red", "blue"):
+            # One placed from the waiting line is noted already. One the countdown's start
+            # balance has placed (his join came before it) starts the match: no newcomer.
+            if not (self.ab_locked() and sid in self.ab_balanced):
+                self.ab_newcomers.setdefault(sid, time.monotonic())
             if self.ab_enabled():
-                self.ab_cache_ratings([player.steam_id])
+                self.ab_cache_ratings([sid])
         if not self.match_running():
             return
-        if (old in ("red", "blue")) != (new in ("red", "blue")):     # someone came or went (not a swap)
-            if player.steam_id in self.ab_specced:
-                self.ab_specced.discard(player.steam_id)
+        if (old in ("red", "blue")) != (team in ("red", "blue")):     # someone came or went (not a swap)
+            if sid in self.ab_expected:
+                self.ab_expected.discard(sid)
             else:
                 self.ab_dirty = object()
-        self.ab_note_event(player, "switch", new, old)
+        self.ab_note_event(player, "switch", team, old)
 
     def ab_drop_suggestion(self):
         """The standard balance plugin keeps a "!teams" suggestion until both players have
@@ -1492,7 +1502,7 @@ class mybalance(iouonegirlPlugin):
             self.ab_drop_suggestion()
             player.put(target)
             if action == "spec":
-                self.ab_specced.add(player.steam_id)
+                self.ab_expected.add(player.steam_id)
                 if self.ab_wait_active():   # first in line when a spot opens or another player joins
                     self.ab_wait_add(player, front=True)
                     player.tell("^7Uneven teams: you wait in spec and join when one more player does.")
@@ -1837,6 +1847,9 @@ class mybalance(iouonegirlPlugin):
             player.tell("^6Your rating only allows you to spectate.")
             return minqlx.RET_STOP_ALL
         if not self.ab_wait_active():
+            if old == "spectator" and new in JOIN_REQUESTS:
+                # Noted now: his team_switch comes late, maybe after the countdown has begun.
+                self.ab_teamjoin[player.steam_id] = time.time()
             return
         if old in ("red", "blue") and new in JOIN_REQUESTS:
             when = "until the match starts" if self.ab_locked() else "during the match"
@@ -1929,11 +1942,17 @@ class mybalance(iouonegirlPlugin):
             p.tell("^7" + text)
 
     def ab_place_joiner(self, player, target):
-        """Put a waiting player in a team. He counts as a newcomer at once: his team_switch
-        comes later, and the round check may look at the teams before that."""
+        """Put a waiting player in a team. His join is noted at once (a newcomer, and a
+        change for the swap check): his team_switch comes later, and the round check may
+        look at the teams before that."""
         player.put(target)
-        self.ab_newcomers[player.steam_id] = time.monotonic()
-        self.ab_wait_remove(player.steam_id)
+        sid = player.steam_id
+        self.ab_newcomers[sid] = time.monotonic()
+        self.ab_teamjoin[sid] = time.time()
+        if self.match_running():
+            self.ab_dirty = object()
+            self.ab_expected.add(sid)
+        self.ab_wait_remove(sid)
 
     def ab_fill_spots(self, prompt=True, skip=None):
         """A spot is free and someone is waiting for one: he takes it. With even teams
