@@ -289,6 +289,18 @@ class MatchStartAndReload(unittest.TestCase):
         m.handle_round_countdown(1)
         self.assertEqual(m.msgs[1:], [f"^6Next round^7: spec {r1.name}^7."])
 
+    def test_reload_during_the_match_keeps_the_line_the_moves_and_the_admin_settings(self):
+        m, (r1, _r2, _b, waiting) = start([1000, 1000], [1000], [1000])
+        m.cmd_last_action(None, ["!last", "slay"], m)
+        m.cmd_prevent_last(None, ["!prevent"], m)
+        m.ab_wait_add(waiting)
+        m.ab_moved_midmatch.add(r1.steam_id)
+        m.slayed_round = 3
+        m = RatingUpkeep.reload(m)
+        self.assertEqual((m.last_action, m.prevent, m.slayed_round), ("slay", True, 3))
+        self.assertEqual(m.ab_moved_midmatch, {r1.steam_id})
+        self.assertEqual([sid for sid, _ in m.ab_waiting], [waiting.steam_id])
+
 
 class MatchHistory(unittest.TestCase):
     def test_match_log_keeps_the_balance_and_players_who_left_after_a_round(self):

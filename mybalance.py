@@ -531,11 +531,15 @@ class mybalance(iouonegirlPlugin):
             self.logger.warning("Invalid qlx_mybalance_elo_bump_regs: %s", exc)
 
         self.game_active = self.game.state in ("countdown", "in_progress")    # see match_running
-        self.last_action = DEFAULT_LAST_ACTION
+        # Handed over by the instance before a "!reload mybalance" (handle_unload). What
+        # belongs to a match only counts while one is under way, like ab_newcomers below.
+        kept = self.ab_kept("reload")
+        match = kept if self.game_active else {}
+        self.last_action = kept.get("last_action", DEFAULT_LAST_ACTION)
         # !prevent (gametypes with rounds): the odd player is left alone through both passes of the next round.
-        self.prevent = False
-        self.prevent_round = None
-        self.slayed_round = None
+        self.prevent = match.get("prevent", False)
+        self.prevent_round = match.get("prevent_round")
+        self.slayed_round = match.get("slayed_round")
         self.round_window = None    # open only while the round is counting down
         self.warmup_reminders = True    # switched with !reminders
         self.warmup_job = None
@@ -593,20 +597,22 @@ class mybalance(iouonegirlPlugin):
             self.ab_newcomers.clear()
         # Someone came or went mid-match and the swap check has not looked at it yet: a new
         # object for each such change, so that a worker cannot clear a newer one. Else None.
-        self.ab_dirty = None
+        self.ab_dirty = match.get("dirty")
         # Put in spec by the uneven-teams pass, team_switch not seen yet. Their leaving
         # answers a change already flagged in ab_dirty, so it is no new change.
         self.ab_specced = set()
         # steam ids the plugin moved to the other team for this match, the start balance
         # included: preferably not moved again, and "moved" in the match log ...
-        self.ab_moved = set()
-        self.ab_moved_midmatch = set()  # ... and those moved after the match started: never part of a swap
+        self.ab_moved = match.get("moved", set())
+        # ... and those moved after the match started: never part of a swap
+        self.ab_moved_midmatch = match.get("moved_midmatch", set())
         # (round, {steam_id: what the "Next round" line of that round said happens to him})
         self.ab_warned = (0, {})
         self.ab_log: MatchLog = self.ab_new_log()
 
         # Auto-balance: the waiting line
-        self.ab_waiting = []        # [(steam_id, since)]: want to play, wait for a second player or a free spot
+        # [(steam_id, since)]: want to play, wait for a second player or a free spot
+        self.ab_waiting = match.get("waiting", [])
         self.ab_prompted = {}       # steam_id -> when we last asked him to press join
 
         self.exceptions = set()     # steam ids the rating limits never apply to
@@ -854,6 +860,12 @@ class mybalance(iouonegirlPlugin):
 
     def handle_unload(self, plugin):
         if plugin == self.__class__.__name__:
+            # For the next instance after a "!reload mybalance" (see __init__); the teams
+            # of a countdown are not kept locked.
+            self.ab_kept("reload").update(
+                last_action=self.last_action, prevent=self.prevent, prevent_round=self.prevent_round,
+                slayed_round=self.slayed_round, dirty=self.ab_dirty, moved=self.ab_moved,
+                moved_midmatch=self.ab_moved_midmatch, waiting=self.ab_waiting)
             self.warmup_reminders = False   # a handle_new_game still on its way must not start them
             self.stop_match()
             # The checks stay for the next instance. This one's timers and lookups find them
