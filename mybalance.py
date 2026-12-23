@@ -933,7 +933,7 @@ class mybalance(iouonegirlPlugin):
             self.ab_wait_remove(player.steam_id)
         elif old in ("red", "blue"):
             self.ab_newcomers.pop(player.steam_id, None)
-            self.ab_fill_spots()    # someone who waits takes the free spot, before the uneven check below
+        self.ab_fill_spots()    # someone who waits takes a free spot, before the uneven check below
         self.ab_roster_changed()
         if self.match_running() and self.game.type_short in UNEVEN_TIMER_GAMETYPES:
             self.start_uneven_check(player, team)
@@ -1339,14 +1339,17 @@ class mybalance(iouonegirlPlugin):
 
     def start_uneven_check(self, player, new):
         """CTF and TDM, after a team switch: uneven teams get qlx_mybalance_uneven_time
-        seconds to sort themselves out, then the uneven-teams pass runs."""
+        seconds to sort themselves out, then the uneven-teams pass runs. The chat hears of
+        it once: not again for each switch while a check is pending."""
+        pending = self.uneven_job is not None
         self.uneven_job = None
         teams = self.teams()
         diff = len(teams["red"]) - len(teams["blue"])
         if not diff or (abs(diff) == 1 and self.odd_action() == "ignore"):
             return
         delay = max(0, self.cvar_int("qlx_mybalance_uneven_time"))
-        self.msg(f"^7Uneven teams. Checking again in ^6{delay}^7 seconds.")
+        if not pending:
+            self.msg(f"^7Uneven teams. Checking again in ^6{delay}^7 seconds.")
         job = self.uneven_job = object()
         bigger = "red" if diff > 0 else "blue"
         if new == bigger and abs(diff) == 1 and self.odd_action() == "spec":

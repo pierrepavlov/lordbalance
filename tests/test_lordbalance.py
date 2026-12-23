@@ -586,6 +586,18 @@ class LateEventsAndRaces(unittest.TestCase):
         self.assertEqual(last.team, "spectator")    # odd number: who joined last waits
         self.assertNotIn(early.steam_id, m.ab_newcomers)
 
+    def test_ctf_announces_uneven_teams_once_and_not_for_a_spot_that_is_filled(self):
+        m, (r1, _r2, b1, b2, waiting) = start([1000, 1000], [1000, 1000], [1000], gt="ctf")
+        m.ab_wait_add(waiting)
+        r1.team = "spectator"   # he leaves, but b2's join of a moment before is reported first
+        m.handle_team_switch(b2, "spectator", "blue")
+        m.handle_team_switch(r1, "red", "spectator")
+        self.assertEqual((waiting.team, m.msgs), ("red", []))
+        b1.team = b2.team = "spectator"     # two leave within one report
+        m.handle_team_switch(b1, "blue", "spectator")
+        m.handle_team_switch(b2, "blue", "spectator")
+        self.assertEqual(m.msgs, ["^7Uneven teams. Checking again in ^610^7 seconds."])
+
 
 class UnevenCountdown(unittest.TestCase):
     def test_team_change_that_evens_the_teams_cancels_the_check(self):
