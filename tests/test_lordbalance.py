@@ -771,6 +771,18 @@ class Teams(unittest.TestCase):
         self.assertFalse(m.msgs)
 
 
+class WaitingLineFills(unittest.TestCase):
+    def test_a_spot_that_opens_just_before_the_pass_goes_to_the_waiting_line(self):
+        m, ps = start([1000] * 4, [1000] * 4, [1000])
+        m.run_in_frame = lambda what, fn, *args: fn(*args)
+        m.handle_team_switch_attempt(ps[8], "spectator", "any")
+        m.handle_round_countdown(2)
+        ps[0].team = "spectator"    # his team_switch only comes after the pass
+        drain()
+        self.assertEqual([p.team for p in ps[1:]], ["red"] * 3 + ["blue"] * 4 + ["red"])
+        self.assertFalse(m.msgs)
+
+
 class RoundActions(unittest.TestCase):
     def test_round_one_before_the_late_game_start_is_announced_and_done_once(self):
         m, ps = start([1000, 1000], [1000], phase="countdown")

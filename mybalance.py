@@ -1327,7 +1327,8 @@ class mybalance(iouonegirlPlugin):
         """The uneven-teams pass (a worker thread): make the numbers on the two teams equal again.
 
         One player at a time. An even difference: a player is moved across. An odd
-        one: odd_action() says what happens to the player who is over. Each action is
+        one: odd_action() says what happens to the player who is over. Waiting players
+        take free spots first (see apply_team_action). Each action is
         carried out on the main thread and waited for before the next player is
         picked. Started at a round countdown (window: that countdown's round_window)
         it ends, once the numbers are even and nobody was left out of the count to get
@@ -1379,10 +1380,10 @@ class mybalance(iouonegirlPlugin):
                 target = ("blue" if diff > 0 else "red") if action == "move" else "spectator"
 
                 changed = self.run_in_frame("team action", self.apply_team_action,
-                                            epoch, teams, last, action, target)
+                                            epoch, teams, last, action, target, handled_ids)
                 if changed is None:
                     return      # it failed or timed out: trying again would only fill the console
-                if not changed:
+                if changed is not True:     # not done, or a waiting player took the spot: look again
                     time.sleep(STEP_PAUSE)
                     continue
                 handled_ids.add(last.steam_id)
@@ -1398,9 +1399,11 @@ class mybalance(iouonegirlPlugin):
         # A slow rating lookup must not block the headcount check at round start.
         self.ab_swap(epoch, window, teams)
 
-    def apply_team_action(self, epoch, teams, last, action, target):
+    def apply_team_action(self, epoch, teams, last, action, target, handled=()):
         """Main thread: carry out what the uneven-teams pass chose for `last`, unless
-        the teams or the rules have changed since. Returns whether it was done."""
+        the teams or the rules have changed since. Returns whether it was done, or
+        "filled" if waiting players took the free spots instead. handled: the players
+        this pass has dealt with, who are not put back."""
         if not self.game_active or epoch is not self.ab_epoch:
             return False
         live = self.playing()
@@ -1408,6 +1411,12 @@ class mybalance(iouonegirlPlugin):
             return False
         if action != "move" and action != self.odd_action():
             return False
+        # A spot that opened just now goes to the waiting line first (the late team_switch of
+        # whoever left has not given it yet). Not a lone player in place of a move, though:
+        # that leaves the numbers odd, so someone would sit out instead.
+        waiting = [p for p in self.ab_wait_list()[0] if p.steam_id not in handled]
+        if (action != "move" or len(waiting) > 1) and self.ab_fill_spots(prompt=False, skip=handled):
+            return "filled"
         player = live[last.steam_id]
         source = player.team
         if action == "slay":
@@ -1852,26 +1861,32 @@ class mybalance(iouonegirlPlugin):
         self.ab_newcomers[player.steam_id] = time.monotonic()
         self.ab_wait_remove(player.steam_id)
 
-    def ab_fill_spots(self, prompt=True):
-        """A spot is free and someone is waiting for one: he takes it. Not while an
-        uneven-teams pass is under way: it may just have put that player in spec.
+    def ab_fill_spots(self, prompt=True, skip=None):
+        """A spot is free and someone is waiting for one: he takes it. Returns whether
+        anyone was placed. While an uneven-teams pass is under way only the pass fills
+        spots, with skip: the players it has dealt with (it may just have put one in spec).
         prompt: a spot that stays free is announced to those who asked long ago."""
-        if self.balance_lock.locked() or not self.ab_wait_active():
-            return
+        if (skip is None and self.balance_lock.locked()) or not self.ab_wait_active():
+            return False
         fresh, stale = self.ab_wait_list()
+        if skip:
+            fresh = [p for p in fresh if p.steam_id not in skip]
+        placed = False
         while True:
             teams = self.teams()
             red, blue = len(teams["red"]), len(teams["blue"])
             if red == blue:
-                return
+                return placed
             if not fresh:
                 break
             player = fresh.pop(0)
             target = "red" if red < blue else "blue"
             self.ab_place_joiner(player, target)
             player.tell(f"^7A spot is free: you were placed on {TEAM_LABEL[target]}^7.")
+            placed = True
         if prompt:
             self.ab_wait_prompt(stale, "A spot is free: press join.")
+        return placed
 
     def ab_pair_in(self, first, second, teams):
         """The teams are even and two players want in: one goes to each team,
