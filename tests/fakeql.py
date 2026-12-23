@@ -133,6 +133,14 @@ class FakeMinqlx(ModuleType):
     def console_command(_command: str) -> None:
         pass
 
+    @staticmethod
+    def get_configstring(_index: int) -> str:
+        return ""   # no vote under way
+
+    @staticmethod
+    def force_vote(_pass_it: bool) -> bool:
+        return False
+
 
 minqlx = FakeMinqlx()
 

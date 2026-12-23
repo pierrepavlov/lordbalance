@@ -35,6 +35,20 @@ def game_end(red, blue):
     }
 
 
+class RatingsAndVotes(unittest.TestCase):
+    def test_shuffle_vote_cannot_rebuild_the_teams_once_the_countdown_starts(self):
+        m, _ps = start([1000], [1000], phase="countdown")
+        with (patch.object(minqlx, "get_configstring", lambda index: "shuffle"),
+              patch.object(minqlx, "force_vote", Mock(return_value=True)) as force_vote):
+            m.handle_game_countdown()
+        force_vote.assert_called_once_with(False)
+        self.assertIn("Shuffle vote cancelled", m.msgs[-1])
+        # A vote that passed before: the balance plugin's balance after it is not used.
+        self.assertEqual(m.handle_vote_ended((5, 1), "shuffle", "", True), minqlx.RET_STOP)
+        m.cv["qlx_mybalance_autobalance"] = "0"
+        self.assertIsNone(m.handle_vote_ended((5, 1), "shuffle", "", True))
+
+
 class Eligibility(unittest.TestCase):
     def test_limit_commands_change_only_the_temporary_limits(self):
         m, (p,) = start(spec=[1100])

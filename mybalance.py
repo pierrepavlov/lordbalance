@@ -131,10 +131,11 @@
 # !balance only gets a line that the teams are built at the match start, and
 # !ratings lists the ratings auto-balance goes by (the default for a player
 # without one). A shuffle vote is only allowed in warmup (the teams are built
-# again at the match start anyway). With auto-balance off the balance plugin
-# answers, and its suggestion is dropped whenever the teams change or
-# auto-balance is turned on, so a swap worked out for other teams, or on other
-# ratings, is never carried out.
+# again at the match start anyway): one still open when the countdown starts is
+# cancelled, and the balance plugin's own balance after a passed one is not
+# used. With auto-balance off the balance plugin answers, and its suggestion is
+# dropped whenever the teams change or auto-balance is turned on, so a swap
+# worked out for other teams, or on other ratings, is never carried out.
 #
 # Joined last. This means: went from spec into a team last. Switching between
 # red and blue does not count. The order is kept across "!reload mybalance". For
@@ -664,6 +665,7 @@ class mybalance(iouonegirlPlugin):
         self.add_hook("game_countdown", self.handle_game_countdown)
         self.add_hook("new_game", self.handle_new_game)
         self.add_hook("vote_called", self.handle_vote_called)
+        self.add_hook("vote_ended", self.handle_vote_ended, priority=minqlx.PRI_HIGH)   # before the balance plugin's
         self.add_hook("team_switch_attempt", self.handle_team_switch_attempt)
 
         self.handle_new_game()  # start counting reminders if we are in warmup
@@ -689,6 +691,10 @@ class mybalance(iouonegirlPlugin):
         self.ab_pending = None      # a start balance still waiting from before is not this countdown's
         if self.ab_enabled():
             self.ab_start_balance()
+            # A shuffle vote called in warmup may not pass now and scramble the teams built here.
+            # Configstring 9 holds the vote under way; force_vote is False if there is none.
+            if minqlx.get_configstring(9).partition(" ")[0].lower() == "shuffle" and minqlx.force_vote(False):
+                self.msg("^7Shuffle vote cancelled: auto-balance builds the teams now.")
         elif self.autoshuffle_on():
             self.ab_job = object()
             self.autoshuffle(self.ab_job)
@@ -1278,6 +1284,13 @@ class mybalance(iouonegirlPlugin):
         if self.ab_enabled() and self.game.state in ("countdown", "in_progress"):
             caller.tell("^7Callvote shuffle is only allowed in warmup: auto-balance takes care of the teams.")
             return minqlx.RET_STOP_ALL
+
+    def handle_vote_ended(self, votes, vote, args, passed):
+        # The balance plugin follows a passed shuffle vote with a balance on its own ratings
+        # (qlx_balanceAuto), 3.5 s later: by then the countdown may have begun. RET_STOP keeps
+        # it from running; the start balance builds the teams anyway.
+        if passed and vote.lower() == "shuffle" and self.ab_enabled():
+            return minqlx.RET_STOP
 
     # ---- During the match: uneven teams ----------------------------------------
 
