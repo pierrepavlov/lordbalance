@@ -220,6 +220,14 @@ class MatchHistory(unittest.TestCase):
 
 
 class Commands(unittest.TestCase):
+    def test_autobalance_on_drops_a_teams_suggestion(self):
+        m, (p, q) = start([1000], [1000])
+        m.cv["qlx_mybalance_autobalance"] = "0"
+        balance = Obj(suggested_pair=(p, q), suggested_agree=[True, False])
+        Base._loaded_plugins["balance"] = balance
+        m.cmd_autobalance(None, ["!autobalance", "on"], m)
+        self.assertIsNone(balance.suggested_pair)
+
     def test_rating_reply_distinguishes_zero_from_unavailable(self):
         m, (p,) = start(spec=[1100])
         m.db[plugin.RATING_KEY.format(p.steam_id, "ca")] = 1234

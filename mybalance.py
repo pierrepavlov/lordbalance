@@ -121,8 +121,8 @@
 # one: that is settled at the round start); with uneven numbers, that those are
 # dealt with first. It only shows what the plugin does anyway; it never makes a
 # swap of its own. With auto-balance off the balance plugin answers, and its
-# suggestion is dropped whenever the teams change, so a swap worked out for other
-# teams is never carried out.
+# suggestion is dropped whenever the teams change or auto-balance is turned on,
+# so a swap worked out for other teams, or on other ratings, is never carried out.
 #
 # Joined last. This means: went from spec into a team last. Switching between
 # red and blue does not count. The order is kept across "!reload mybalance". For
@@ -889,6 +889,8 @@ class mybalance(iouonegirlPlugin):
         if arg in ("on", "off"):
             self.set_cvar("qlx_mybalance_autobalance", "1" if arg == "on" else "0")
             channel.reply(f"^7Auto-balance has been turned ^6{arg}^7.")
+            if arg == "on":
+                self.ab_drop_suggestion()   # this plugin answers !teams from now on
         elif arg == "now":
             if self.game.type_short not in AB_GAMETYPES:
                 channel.reply("^7Auto-balance does not support this game mode.")
