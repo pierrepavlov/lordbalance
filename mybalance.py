@@ -963,6 +963,8 @@ class mybalance(iouonegirlPlugin):
                 channel.reply("^7Auto-balance does not support this game mode.")
             elif self.game.state == "in_progress":
                 channel.reply("^7Auto-balance only rebuilds the teams before a match starts.")
+            elif len(self.playing()) < 2:
+                channel.reply("^7Too few players on the teams to balance.")
             else:
                 self.ab_start_balance(manual=True)
         else:
@@ -2104,6 +2106,8 @@ class mybalance(iouonegirlPlugin):
                 if self.ab_enabled():
                     self.ab_cache_ratings([p.steam_id for p in self.players()])
             channel.reply(f"^7Switched to ^6{choice.upper()}^7 rankings.")
+        else:
+            return minqlx.RET_USAGE
 
     def cmd_setrating(self, player, msg, channel):
         if len(msg) != 3:
@@ -2217,6 +2221,9 @@ class mybalance(iouonegirlPlugin):
         the default for a player we have none for. Those are looked up for the next time."""
         if not self.ab_enabled():
             return None     # the standard balance plugin answers
+        if not self.players():  # asked from the console
+            channel.reply("^7Nobody is on the server.")
+            return minqlx.RET_STOP
         gt = self.game.type_short
         missing = [p.steam_id for p in self.players() if (p.steam_id, gt) not in self.ab_ratings]
         if missing:

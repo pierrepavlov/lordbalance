@@ -88,6 +88,15 @@ class RatingsAndVotes(unittest.TestCase):
         self.assertEqual(m.checks[p.steam_id]["gt"], "ctf")
         self.assertIn(p.steam_id, m.restricted)
 
+    def test_commands_that_change_nothing_still_answer(self):
+        m, (p,) = start([1000], phase="warmup")
+        self.assertEqual(m.cmd_elo_type(p, ["!rankings", "a", "b"], m), minqlx.RET_USAGE)
+        m.cmd_autobalance(p, ["!autobalance", "now"], m)
+        self.assertEqual(m.msgs[-1], "^7Too few players on the teams to balance.")
+        m.people.clear()
+        m.cmd_ratings(None, ["!ratings"], m)
+        self.assertEqual(m.msgs[-1], "^7Nobody is on the server.")
+
 
 class Eligibility(unittest.TestCase):
     def test_limit_commands_change_only_the_temporary_limits(self):
