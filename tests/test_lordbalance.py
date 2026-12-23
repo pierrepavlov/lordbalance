@@ -942,6 +942,16 @@ class Swap(unittest.TestCase):
 
 
 class RatingUpkeep(unittest.TestCase):
+    @staticmethod
+    def reload(m):
+        """!reload mybalance: m is unloaded and a new instance is loaded on the same server."""
+        m.handle_unload("mybalance")
+        server = {k: getattr(m, k) for k in ("game", "people", "db", "cv", "msgs", "logger")}
+        with patch.object(Base, "__init__", lambda self, *args: vars(self).update(server)):
+            new = plugin.mybalance()
+        new.lookup = m.lookup
+        return new
+
     def test_slow_qlstats_does_not_hold_up_the_announced_swap(self):
         m, ps = start([1600, 1500], [1000, 0])
         del m.ab_ratings[ps[3].steam_id, "ca"]
@@ -958,6 +968,16 @@ class RatingUpkeep(unittest.TestCase):
             m.handle_round_countdown(round_number)
             drain()
         self.assertEqual(ps[0].team, "blue")
+
+    def test_ratings_are_fetched_again_after_a_reload_or_a_rankings_switch(self):
+        m, ps = start([1800, 1200], [1500, 1500])
+        m = self.reload(m)
+        drain()
+        self.assertEqual(m.ab_rating(ps[0].steam_id, "ca"), 1800)
+        ps[0].admin = True
+        m.cmd_elo_type(ps[0], ["!elotype", "B"], m)
+        drain()
+        self.assertEqual(len(m.ab_ratings), 4)
 
 
 if __name__ == "__main__":

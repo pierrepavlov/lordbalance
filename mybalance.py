@@ -561,6 +561,9 @@ class mybalance(iouonegirlPlugin):
         here = {p.steam_id for p in self.players()}
         for sid in [s for s in self.ab_teamjoin if s not in here]:
             del self.ab_teamjoin[sid]
+        # The ratings are not kept: those of the players here are fetched again.
+        if self.ab_enabled():
+            self.ab_cache_ratings(list(here))
 
         # Auto-balance: the match in progress
         self.ab_round = 0           # number of the round being counted down / played
@@ -1997,6 +2000,8 @@ class mybalance(iouonegirlPlugin):
                     self.ab_ratings.clear()
                 self.ab_ratings_changed()
                 self.recheck_ratings(list(self.checks))
+                if self.ab_enabled():
+                    self.ab_cache_ratings([p.steam_id for p in self.players()])
             channel.reply(f"^7Switched to ^6{choice.upper()}^7 rankings.")
 
     def cmd_setrating(self, player, msg, channel):

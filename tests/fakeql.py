@@ -201,6 +201,7 @@ def start(red=(), blue=(), spec=(), gt="ca", phase="in_progress"):
     minqlx._mybalance_kept.clear()
     m = plugin.mybalance()
     timers.clear()
+    jobs.clear()
     m.game.type_short = gt
     m.game.state = phase
     m.game_active = phase == "in_progress"
