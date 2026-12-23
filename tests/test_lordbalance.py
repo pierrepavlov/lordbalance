@@ -787,6 +787,16 @@ class RoundActions(unittest.TestCase):
         self.assertEqual(m.msgs, [f"^6Next round^7: slay {ps[1].name}^7."])
         self.assertEqual([e["round"] for e in m.ab_log["events"]], [1])
 
+    def test_round_one_forecast_names_whom_the_pass_will_pick(self):
+        m, ps = start([1400, 1000, 900, 700], [1300, 1000, 900])
+        m.game_active = False       # round 1's countdown comes before game_start
+        for i, p in enumerate(ps):
+            m.ab_teamjoin[p.steam_id] = 1000 - i    # the 1400 joined last
+        m.announce_round_actions(1, m.teams())
+        self.assertEqual(m.msgs, [f"^6Next round^7: spec {ps[2].name}^7."])
+        m.game_active = True
+        self.assertIs(m.pick_last(m.teams()), ps[2])
+
 
 class Swap(unittest.TestCase):
     def test_swap_uses_the_default_after_one_round_without_qlstats(self):

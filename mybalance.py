@@ -1456,9 +1456,12 @@ class mybalance(iouonegirlPlugin):
 
     def pick_last(self, teams):
         """The player to deal with when the numbers are uneven ("the last one"), or None.
-        Mid-match auto-balance chooses (ab_pick_player). Otherwise the classic rule:
-        the lowest score, or whoever joined a team last while nothing has been scored."""
-        if self.game_active and self.ab_enabled():
+        With auto-balance on, ab_pick_player chooses. Otherwise the classic rule: the
+        lowest score, or whoever joined a team last while nothing has been scored.
+
+        Only asked during a match: by the uneven-teams pass, and by the forecast at a round
+        countdown. Not game_active: round 1's countdown comes before the late game_start."""
+        if self.ab_enabled():
             return self.ab_pick_player(teams)
 
         red, blue = teams["red"], teams["blue"]
