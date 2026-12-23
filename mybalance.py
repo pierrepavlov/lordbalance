@@ -100,8 +100,8 @@
 #
 # Waiting line (during the match, and during the countdown once the teams are
 # built; in warmup everyone joins freely). While the teams are even nobody joins
-# alone: a spectator who presses join waits for a second one in line, then one
-# goes to each team. If a spot opens first, the one who has waited longest takes
+# alone: a spectator who presses join waits for a second one in line (the chat
+# hears that he waits), then one goes to each team. If a spot opens first, the one who has waited longest takes
 # it. A player the plugin had to put in spec is first in line. Only someone who
 # asked within qlx_mybalance_join_window seconds is put in automatically; after
 # that he is asked to press join again. Players who only watch are never touched.
@@ -1868,6 +1868,8 @@ class mybalance(iouonegirlPlugin):
             return minqlx.RET_STOP_ALL
         if old != "spectator" or new not in JOIN_REQUESTS:
             return
+        # Already waiting (asked within the join window): the chat has heard of him.
+        known = any(p.steam_id == player.steam_id for p in self.ab_wait_list()[0])
         # A disconnect schedules a fill for the next frame. Honour the
         # queue even if a new join attempt gets here first.
         if self.ab_waiting:
@@ -1892,6 +1894,8 @@ class mybalance(iouonegirlPlugin):
             self.ab_wait_add(player)
             self.ab_cache_ratings([player.steam_id])
             player.tell("^7Teams are even: you join when one more player does.")
+            if not known:   # so that other spectators know one more press gets two in
+                self.msg(f"^7{player.name}^7 is waiting to join: when one more player presses join, both get in.")
             self.ab_wait_prompt([w for w in stale if w.steam_id != player.steam_id],
                                 "A player wants to join: press join to get in.")
             return minqlx.RET_STOP_ALL

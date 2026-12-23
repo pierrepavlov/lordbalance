@@ -650,6 +650,14 @@ class UnevenCountdown(unittest.TestCase):
 
 
 class JoinsAndSwitches(unittest.TestCase):
+    def test_the_chat_hears_once_that_a_player_waits_to_join(self):
+        m, (_r, _b, waiting) = start([1000], [1000], [1000])
+        m.handle_team_switch_attempt(waiting, "spectator", "any")
+        self.assertEqual(m.msgs, [f"^7{waiting.name}^7 is waiting to join: "
+                                  "when one more player presses join, both get in."])
+        m.handle_team_switch_attempt(waiting, "spectator", "any")   # presses again
+        self.assertEqual(len(m.msgs), 1)
+
     def test_spot_left_in_ctf_is_filled_before_the_uneven_check(self):
         m, (leaver, _r, _b1, _b2, waiting) = start([1000, 1000], [1000, 1000], [1000], gt="ctf")
         m.ab_wait_add(waiting)
@@ -1030,6 +1038,7 @@ class WaitingLineFills(unittest.TestCase):
         m, ps = start([1000] * 4, [1000] * 4, [1000])
         m.run_in_frame = lambda what, fn, *args: fn(*args)
         m.handle_team_switch_attempt(ps[8], "spectator", "any")
+        m.msgs.clear()              # that he waits
         m.handle_round_countdown(2)
         ps[0].team = "spectator"    # his team_switch only comes after the pass
         drain()
