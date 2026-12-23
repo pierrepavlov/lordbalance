@@ -127,9 +127,11 @@
 # only shows what the plugin does anyway; it never makes a swap of its own.
 # !balance only gets a line that the teams are built at the match start, and
 # !ratings lists the ratings auto-balance goes by (the default for a player
-# without one). With auto-balance off the balance plugin answers, and its
-# suggestion is dropped whenever the teams change or auto-balance is turned on,
-# so a swap worked out for other teams, or on other ratings, is never carried out.
+# without one). A shuffle vote is only allowed in warmup (the teams are built
+# again at the match start anyway). With auto-balance off the balance plugin
+# answers, and its suggestion is dropped whenever the teams change or
+# auto-balance is turned on, so a swap worked out for other teams, or on other
+# ratings, is never carried out.
 #
 # Joined last. This means: went from spec into a team last. Switching between
 # red and blue does not count. The order is kept across "!reload mybalance". For
@@ -1224,8 +1226,15 @@ class mybalance(iouonegirlPlugin):
                 and self.game.type_short not in ("ffa", "duel", "race"))
 
     def handle_vote_called(self, caller, vote, args):
-        if vote.lower() == "shuffle" and self.autoshuffle_on():
+        if vote.lower() != "shuffle":
+            return
+        if self.autoshuffle_on():
             self.msg("^7Callvote shuffle ^1DENIED ^7since the server will ^3autoshuffle ^7on match start.")
+            return minqlx.RET_STOP_ALL
+        # From the countdown on the teams are auto-balance's: a shuffle would undo them, and so would
+        # the balance plugin's own balance that follows a passed shuffle vote (qlx_balanceAuto).
+        if self.ab_enabled() and self.game.state in ("countdown", "in_progress"):
+            caller.tell("^7Callvote shuffle is only allowed in warmup: auto-balance takes care of the teams.")
             return minqlx.RET_STOP_ALL
 
     # ---- During the match: uneven teams ----------------------------------------

@@ -220,6 +220,13 @@ class MatchHistory(unittest.TestCase):
 
 
 class Commands(unittest.TestCase):
+    def test_shuffle_vote_is_denied_from_the_countdown_on(self):
+        m, (p, _q) = start([1000], [1000], phase="countdown")
+        self.assertEqual(m.handle_vote_called(p, "shuffle", ""), minqlx.RET_STOP_ALL)
+        self.assertIn("only allowed in warmup", p.actions[-1][1])
+        m.game.state = "in_progress"
+        self.assertEqual(m.handle_vote_called(p, "shuffle", ""), minqlx.RET_STOP_ALL)
+
     def test_ratings_shows_the_ratings_autobalance_goes_by(self):
         m, (r, b, s) = start([1400], [1100], spec=[900])
         del m.ab_ratings[b.steam_id, "ca"]
@@ -320,7 +327,7 @@ class Commands(unittest.TestCase):
         m.cmd_autobalance(None, ["!autobalance", "on"], m)
         self.assertIs(m.ab_job, job)
 
-    def test_shuffle_vote_is_only_denied_for_the_old_autoshuffle(self):
+    def test_shuffle_vote_in_warmup_is_only_denied_for_the_old_autoshuffle(self):
         m, _ps = start([1000], [1000], phase="warmup")
         m.cv["qlx_mybalance_autoshuffle"] = "1"
         self.assertIsNone(m.handle_vote_called(None, "shuffle", ""))
