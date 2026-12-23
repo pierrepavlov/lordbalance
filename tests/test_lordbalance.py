@@ -78,6 +78,16 @@ class RatingsAndVotes(unittest.TestCase):
         m = RatingUpkeep.reload(m)
         self.assertNotIn(q.steam_id, m.restricted)
 
+    def test_rating_check_is_made_again_when_the_gametype_changes_before_the_kick(self):
+        m, (p,) = start(spec=[1750], phase="warmup")
+        m.handle_player_connect(p)
+        drain()
+        m.game.type_short = "ctf"
+        trigger(4)      # the mute timer finds the check made for CA
+        drain()
+        self.assertEqual(m.checks[p.steam_id]["gt"], "ctf")
+        self.assertIn(p.steam_id, m.restricted)
+
 
 class Eligibility(unittest.TestCase):
     def test_limit_commands_change_only_the_temporary_limits(self):

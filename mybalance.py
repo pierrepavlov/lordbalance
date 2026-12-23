@@ -2280,16 +2280,18 @@ class mybalance(iouonegirlPlugin):
             if self.checks.get(sid) is not check:
                 return
             if api != self.get_cvar("qlx_balanceApi"):
-                self.clear_check(sid)
+                self.recheck_ratings([sid])     # the rankings were switched from the console meanwhile
                 return
             check["rating"] = result
             if block:
                 return
             current = self.player(sid)
-            if current and self.game.type_short == gt:
-                self.check_rating(current, check)
-            else:
+            if not current:
                 self.clear_check(sid, disconnected=True)
+            elif self.game.type_short != gt:
+                self.recheck_ratings([sid])
+            else:
+                self.check_rating(current, check)
 
         self.fetch(sid, gt, api, ready)
         if block:
@@ -2353,9 +2355,11 @@ class mybalance(iouonegirlPlugin):
             if not player:
                 self.clear_check(sid, disconnected=True)
                 return None
-            if (self.game.type_short != check["gt"] or self.is_exempt(player)
-                    or check["api"] != self.get_cvar("qlx_balanceApi")):
+            if self.is_exempt(player):
                 self.clear_check(sid)
+                return None
+            if self.game.type_short != check["gt"] or check["api"] != self.get_cvar("qlx_balanceApi"):
+                self.recheck_ratings([sid])     # another gametype, or rankings switched from the console
                 return None
             if not self.evaluate_elo_games(player, *check["rating"]):
                 self.clear_check(sid)
@@ -2450,8 +2454,10 @@ class mybalance(iouonegirlPlugin):
         !remrating) now allow it."""
         for sid in list(self.restricted):
             current, check = self.player(sid), self.checks[sid]
+            if current and (check["gt"] != self.game.type_short or check["api"] != self.get_cvar("qlx_balanceApi")):
+                self.recheck_ratings([sid])     # made for another gametype, or rankings switched from the console
             # not current: refused at connect after our check (e.g. by a ban), so no disconnect came
-            if (not current or check["gt"] != self.game.type_short or self.is_exempt(current)
+            elif (not current or self.is_exempt(current)
                     or not self.evaluate_elo_games(current, *check["rating"])):
                 self.clear_check(sid)
                 self.kicked.pop(sid, None)
