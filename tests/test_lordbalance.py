@@ -288,6 +288,23 @@ class Commands(unittest.TestCase):
         m.cv["qlx_mybalance_autobalance"] = "0"
         self.assertEqual(m.handle_vote_called(None, "shuffle", ""), minqlx.RET_STOP_ALL)
 
+    def test_teams_shows_the_swap_the_plugin_will_make(self):
+        m, ps = start([1400, 1200], [1100, 1000])
+        self.assertEqual(m.cmd_teams(None, ["!teams"], m), minqlx.RET_STOP_ALL)
+        self.assertEqual(m.msgs[0], "^11300 ^7vs ^41050^7 - DIFFERENCE: ^1250")
+        self.assertIn("No swap planned", m.msgs[1])     # nobody came or went
+        m.ab_dirty = object()
+        m.msgs.clear()
+        m.cmd_teams(None, ["!teams"], m)
+        self.assertIn("^6Next round^7: swap", m.msgs[1])
+        self.assertEqual([p.team for p in ps], ["red", "red", "blue", "blue"])   # only shown
+
+    def test_teams_is_left_to_the_balance_plugin_without_autobalance(self):
+        m, _ps = start([1400], [1100])
+        m.cv["qlx_mybalance_autobalance"] = "0"
+        self.assertIsNone(m.cmd_teams(None, ["!teams"], m))
+        self.assertFalse(m.msgs)
+
 
 class UnevenCountdown(unittest.TestCase):
     def test_team_change_that_evens_the_teams_cancels_the_check(self):

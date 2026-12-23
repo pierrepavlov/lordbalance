@@ -116,8 +116,12 @@
 # (CA and FT only). The choices that have to be made then (which team a new
 # player gets, who is moved or sits out when the numbers are uneven) go in
 # favour of the team that is behind.
-# A "!teams" suggestion of the standard balance plugin is dropped whenever the
-# teams change, so a swap worked out for other teams is never carried out.
+# !teams is answered by this plugin instead of the standard balance plugin: the
+# average ratings, and the swap the next round start will make, if any. It only
+# shows what the plugin does anyway; it never makes a swap of its own. With
+# auto-balance off the balance plugin answers, and its suggestion is dropped
+# whenever the teams change, so a swap worked out for other teams is never
+# carried out.
 #
 # Joined last. This means: went from spec into a team last. Switching between
 # red and blue does not count. The order is kept across "!reload mybalance". For
@@ -599,6 +603,7 @@ class mybalance(iouonegirlPlugin):
         self.add_command(("getrating", "getelo", "elo"), self.cmd_getrating, priority=minqlx.PRI_HIGH,
                          usage="<id>|<name> [gametype]")
         self.add_command(("remrating", "remelo"), self.cmd_remrating, 3, priority=minqlx.PRI_HIGH)
+        self.add_command(("teams", "teens"), self.cmd_teams, priority=minqlx.PRI_HIGH)
         self.add_command("belo", self.cmd_belo, usage="<id>|<name> [gametype]")
 
         self.add_hook("team_switch", self.handle_team_switch)
@@ -1476,6 +1481,34 @@ class mybalance(iouonegirlPlugin):
         channel.reply("^7You will prevent the last player to be acted on at the start of next round.")
 
     # ---- During the match: one swap when the ratings have drifted --------------
+
+    def cmd_teams(self, player, msg, channel):
+        """With auto-balance on, !teams is answered here: with our ratings, and with what
+        this plugin will do anyway, so that no second plugin suggests swaps of its own."""
+        if not self.ab_enabled():
+            return None     # the standard balance plugin answers
+        gt = self.game.type_short
+        teams = self.teams()
+        if not teams["red"] or not teams["blue"]:
+            channel.reply("^7Both teams need players.")
+            return minqlx.RET_STOP_ALL
+        red, blue = (round(sum(self.ab_rating(p.steam_id, gt) for p in teams[team]) / len(teams[team]))
+                     for team in ("red", "blue"))
+        lead = "^1" if red > blue else "^4"
+        channel.reply(f"^1{red} ^7vs ^4{blue}^7 - DIFFERENCE: {lead}{abs(red - blue)}")
+        limit = self.cvar_int("qlx_mybalance_swap_gap")
+        if self.game.state != "in_progress":
+            channel.reply("^7The teams are balanced at the start of the match.")
+        elif gt not in ROUND_GAMETYPES or limit <= 0:
+            channel.reply("^7No swaps during this match.")
+        else:
+            swap = None if self.prevent else self.ab_swap_plan(teams["red"], teams["blue"])
+            if swap:
+                channel.reply(f"^6Next round^7: swap {swap[0].name}^7/{swap[1].name}^7.")
+            else:
+                channel.reply(f"^7No swap planned. One only comes after players come or go, "
+                              f"with a difference over {limit}.")
+        return minqlx.RET_STOP_ALL
 
     def ab_swap(self, epoch, window, teams):
         """Part of the uneven-teams pass (its thread, at a CA or FT round countdown): the
