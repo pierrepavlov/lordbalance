@@ -122,10 +122,11 @@
 # favour of the team that is behind.
 # !teams is answered by this plugin instead of the standard balance plugin: the
 # average ratings, and whether the next round start will make a swap (not which
-# one: that is settled at the round start); with uneven numbers, that those are
-# dealt with first. It only shows what the plugin does anyway; it never makes a
-# swap of its own. !balance only gets a line that the teams are built at the
-# match start. With auto-balance off the balance plugin answers, and its
+# one: that is settled at the round start); with uneven numbers, whether they are
+# evened first (with !last slay or ignore they are not, and no swap comes). It
+# only shows what the plugin does anyway; it never makes a swap of its own.
+# !balance only gets a line that the teams are built at the match start. With
+# auto-balance off the balance plugin answers, and its
 # suggestion is dropped whenever the teams change or auto-balance is turned on,
 # so a swap worked out for other teams, or on other ratings, is never carried out.
 #
@@ -1389,6 +1390,10 @@ class mybalance(iouonegirlPlugin):
         """What happens to the odd player right now: "spec", "slay" or "ignore"."""
         if self.prevent or self.slayed_round == self.ab_round:
             return "ignore"
+        return self.last_setting()
+
+    def last_setting(self):
+        """The !last action as it is carried out: "slay" becomes "spec" while anti_rape is loaded."""
         if self.last_action == "slay" and "anti_rape" in minqlx.Plugin._loaded_plugins:
             return "spec"
         return self.last_action
@@ -1534,11 +1539,16 @@ class mybalance(iouonegirlPlugin):
             channel.reply("^7The teams are balanced at the start of the match.")
         elif gt not in ROUND_GAMETYPES or limit <= 0:
             channel.reply("^7No swaps during this match.")
-        elif len(teams["red"]) != len(teams["blue"]):
-            channel.reply("^7Uneven teams: the next round start deals with that first (see ^6!last^7), "
-                          "a swap can only come after that.")
         elif self.prevent and self.prevent_round is None:   # prevent_round is set once its round starts
             channel.reply("^7No swap at the next round start (^6!prevent^7).")
+        elif len(teams["red"]) != len(teams["blue"]):
+            # The !last setting, not odd_action(): a slay or !prevent in the round under way does
+            # not hold the next one. After a slay or "ignore" the uneven-teams pass makes no swap.
+            if (len(teams["red"]) - len(teams["blue"])) % 2 == 0 or self.last_setting() == "spec":
+                channel.reply("^7Uneven teams: the next round start evens them first (see ^6!last^7), "
+                              "a swap can only come after that.")
+            else:
+                channel.reply(f"^7Uneven teams: with ^6!last {self.last_setting()}^7 they stay uneven, so no swap.")
         elif self.ab_swap_plan(teams["red"], teams["blue"]):
             # Not which two: that depends on the score at the round start.
             channel.reply("^6Next round^7: two players swap teams.")

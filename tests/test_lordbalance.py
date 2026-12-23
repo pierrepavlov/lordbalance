@@ -220,6 +220,14 @@ class MatchHistory(unittest.TestCase):
 
 
 class Commands(unittest.TestCase):
+    def test_teams_says_no_swap_comes_while_slay_keeps_the_teams_uneven(self):
+        m, _ps = start([1400, 1200, 900], [1100, 1000])
+        m.ab_dirty = object()
+        m.last_action = "slay"
+        m.slayed_round = m.ab_round = 3     # slain at this round's start: the next one slays again
+        m.cmd_teams(None, ["!teams"], m)
+        self.assertEqual(m.msgs[1], "^7Uneven teams: with ^6!last slay^7 they stay uneven, so no swap.")
+
     def test_balance_is_answered_here_while_autobalance_is_on(self):
         m, _ps = start([1400], [1100])
         self.assertEqual(m.cmd_balance(None, ["!balance"], m), minqlx.RET_STOP_ALL)
