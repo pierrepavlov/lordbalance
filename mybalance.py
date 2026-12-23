@@ -840,7 +840,7 @@ class mybalance(iouonegirlPlugin):
             self.ab_wait_remove(player.steam_id)
         elif old in ("red", "blue"):
             self.ab_newcomers.pop(player.steam_id, None)
-            minqlx.next_frame(self.ab_fill_spots)()     # someone who waits takes the free spot
+            self.ab_fill_spots()    # someone who waits takes the free spot, before the uneven check below
         self.ab_roster_changed()
         if self.game_active and self.game.type_short in UNEVEN_TIMER_GAMETYPES:
             self.start_uneven_check(player, new)

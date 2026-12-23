@@ -372,6 +372,17 @@ class UnevenCountdown(unittest.TestCase):
         self.assertIsNone(m.uneven_job)
 
 
+class JoinsAndSwitches(unittest.TestCase):
+    def test_spot_left_in_ctf_is_filled_before_the_uneven_check(self):
+        m, (leaver, _r, _b1, _b2, waiting) = start([1000, 1000], [1000, 1000], [1000], gt="ctf")
+        m.ab_wait_add(waiting)
+        leaver.team = "spectator"   # his team_switch comes later
+        m.handle_team_switch(leaver, "red", "spectator")
+        self.assertEqual(waiting.team, "red")
+        self.assertFalse(m.msgs)
+        self.assertFalse(timers)
+
+
 class Teams(unittest.TestCase):
     def test_intervening_swap_preserves_original_players_when_one_newcomer_leaves(self):
         # The best rating-only swap would group both newcomers on blue.
