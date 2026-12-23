@@ -1035,24 +1035,6 @@ class Teams(unittest.TestCase):
         drain()
         self.assertEqual(len([e for e in m.ab_log["events"] if e["type"] == "plugin_slay"]), 1)
 
-    def test_late_joiners_restart_warmup_reminders(self):
-        m, (a, b) = start(spec=[900, 1100], phase="warmup")
-        m.cv["qlx_mybalance_warmup_seconds"] = "0"
-        m.handle_new_game()
-        trigger(3)
-        drain()
-        self.assertFalse(m.msgs)
-        for p, team in [(a, "red"), (b, "blue")]:
-            p.team = team
-            m.handle_team_switch(p, "spectator", team)
-        trigger(1)
-        self.assertIn("ready", m.msgs[0])
-        m.msgs.clear()
-        m.game.state = "in_progress"
-        m.handle_game_start({})
-        trigger(60)
-        self.assertFalse(m.msgs)
-
 
 class WaitingLineFills(unittest.TestCase):
     def test_a_spot_that_opens_just_before_the_pass_goes_to_the_waiting_line(self):

@@ -17,7 +17,6 @@
 # - blocking players outside the limit from connecting
 # - - block players, but normal kick those who are close_enough
 # - Uneven teams action: spec, slay, ignore
-# - Display ready-up interval reminders during a long warmup
 # - CTF and TDM: a player who makes the teams uneven by joining is held in place
 #   until the uneven-teams check (with !last spec)
 #
@@ -44,12 +43,6 @@
 #       ^ (if blocking is on, and a player's glicko is at most N from the limit,
 #          let them join for a normal kick (giving a chance to !nokick))
 #         (set this to 0 to disable this feature)
-#
-# - set qlx_mybalance_warmup_seconds "300"
-#       ^ (how many seconds of warmup before readyup messages come. Set to -1 to disable)
-#
-# - set qlx_mybalance_warmup_interval "60"
-#       ^ (interval in seconds for readyup messages)
 #
 # - set qlx_mybalance_uneven_time "10"
 #       ^ (for CTF and TDM: how many seconds uneven teams get after a team switch
@@ -209,8 +202,6 @@ CVAR_DEFAULTS = {
     "qlx_balanceApi": "elo",
     "qlx_elo_kick": "1",
     "qlx_elo_block_connecters": "0",
-    "qlx_mybalance_warmup_seconds": "300",
-    "qlx_mybalance_warmup_interval": "60",
     "qlx_mybalance_perm_allowed": "2",
     "qlx_mybalance_exclude": "0",
     "qlx_mybalance_uneven_time": "10",
@@ -544,8 +535,6 @@ class mybalance(iouonegirlPlugin):
         self.prevent_round = match.get("prevent_round")
         self.slayed_round = match.get("slayed_round")
         self.round_window = None    # open only while the round is counting down
-        self.warmup_reminders = True    # switched with !reminders
-        self.warmup_job = None
 
         # Rating limits
         self.kicked = {}       # steam_id -> [name, rating]: flagged by the rating check, for !elokicked
@@ -654,7 +643,6 @@ class mybalance(iouonegirlPlugin):
         self.add_command(("elomin", "minelo"), self.cmd_min_elo, 3, usage="[ELO]")
         self.add_command(("elomax", "maxelo"), self.cmd_max_elo, 3, usage="[ELO]")
         self.add_command(("rankings", "elotype"), self.cmd_elo_type, usage="[A|B]")
-        self.add_command("reminders", self.cmd_warmup_reminders, 2, usage="[ON|OFF]")
         self.add_command("autobalance", self.cmd_autobalance, 3, usage="[ON|OFF|NOW]")
         # PRI_HIGH: these answer before, and instead of, the standard balance plugin's commands.
         # So they answer a wrong use themselves (see usage): RET_USAGE would let that plugin's run too.
@@ -685,7 +673,7 @@ class mybalance(iouonegirlPlugin):
         self.add_hook("vote_ended", self.handle_vote_ended, priority=minqlx.PRI_HIGH)   # before the balance plugin's
         self.add_hook("team_switch_attempt", self.handle_team_switch_attempt)
 
-        self.handle_new_game()  # start counting reminders if we are in warmup
+        self.handle_new_game()
 
         if self.match_running() and self.game.type_short in UNEVEN_TIMER_GAMETYPES:
             self.uneven_teams_pass()
@@ -702,7 +690,6 @@ class mybalance(iouonegirlPlugin):
         # A new map can bring another gametype: rating checks made for the old one are made again.
         gt = self.game.type_short
         self.recheck_ratings([sid for sid, check in self.checks.items() if check["gt"] != gt])
-        self.start_reminders()
 
     def handle_game_countdown(self):
         self.game_active = True
@@ -840,7 +827,6 @@ class mybalance(iouonegirlPlugin):
         self.prevent = False
         self.prevent_round = None
         self.slayed_round = None
-        self.warmup_job = None
         self.uneven_job = None
         self.ab_job = None
         self.ab_pending = None
@@ -867,7 +853,6 @@ class mybalance(iouonegirlPlugin):
                 last_action=self.last_action, prevent=self.prevent, prevent_round=self.prevent_round,
                 slayed_round=self.slayed_round, dirty=self.ab_dirty, moved=self.ab_moved,
                 moved_midmatch=self.ab_moved_midmatch, waiting=self.ab_waiting)
-            self.warmup_reminders = False   # a handle_new_game still on its way must not start them
             self.stop_match()
             # The checks stay for the next instance. This one's timers and lookups find them
             # no longer, so they do nothing, and its mutes are lifted.
@@ -2700,52 +2685,6 @@ class mybalance(iouonegirlPlugin):
         except (OSError, UnicodeError) as exc:
             player.tell(f"^1Error removing exception: ^7{exc}")
         return minqlx.RET_STOP_ALL
-
-    # ---- Warmup reminders ------------------------------------------------------
-
-    def cmd_warmup_reminders(self, player, msg, channel):
-        if len(msg) < 2:
-            if self.warmup_reminders:
-                seconds = self.get_cvar("qlx_mybalance_warmup_seconds")
-                interval = self.get_cvar("qlx_mybalance_warmup_interval")
-                channel.reply(f"^7Warmup reminders will be displayed after {seconds}s at {interval}s intervals.")
-            else:
-                channel.reply("^7Warmup reminders have currently been turned ^6off^7.")
-            return
-        choice = msg[1].lower()
-        if len(msg) > 2 or choice not in ("on", "off"):
-            return minqlx.RET_USAGE
-        if choice == "on" and not self.warmup_reminders:
-            self.warmup_reminders = True
-            self.start_reminders()
-        elif choice == "off":
-            self.warmup_reminders = False
-            self.warmup_job = None
-        channel.reply(f"^7Warmup reminders have been turned ^6{choice}^7.")
-
-    def start_reminders(self):
-        self.warmup_job = object()
-        self.check_warmup(self.warmup_job, time.monotonic())
-
-    def check_warmup(self, job, started):
-        """One timer per warmup: it ends with the warmup, and a map change or unload
-        calls it off. Wait for the second player even on an empty map."""
-        if (job is not self.warmup_job or self.game.state != "warmup" or not self.warmup_reminders
-                or self.cvar_int("qlx_mybalance_warmup_seconds") < 0):
-            return
-        teams = self.teams()
-        delay = 1
-        if (len(teams["red"]) + len(teams["blue"]) > 1
-                and time.monotonic() - started >= self.cvar_int("qlx_mybalance_warmup_seconds")):
-            plugins = minqlx.Plugin._loaded_plugins
-            if "maps" in plugins and plugins["maps"].plugin_active:
-                text = "^7Type ^2!s^7 to skip this map, or ^3ready up^7! "
-            else:
-                text = "^7Time to ^3ready^7 up! "
-            self.msg(text.replace("\n", ""))    # the line break is for the centre print
-            self.center_print(text)
-            delay = max(1, self.cvar_int("qlx_mybalance_warmup_interval"))
-        minqlx.delay(delay)(self.check_warmup)(job, started)
 
     # ---- Match log -------------------------------------------------------------
 
