@@ -573,6 +573,16 @@ class LateEventsAndRaces(unittest.TestCase):
             m.game = None       # the map begins to load before that worker runs
             drain()
 
+    def test_players_who_leave_while_the_next_map_loads_are_taken_off_the_books(self):
+        m, (r, _r, _b1, _b2, waiting) = start([1000] * 2, [1000] * 2, [1000])
+        m.ab_wait_add(waiting)
+        m.game = None       # the map changes mid-match: there is no game until it has loaded
+        m.handle_player_disconnect(waiting, "kicked")
+        m.handle_player_disconnect(r, "disconnected")
+        drain()
+        self.assertFalse(m.ab_waiting)
+        self.assertNotIn(r.steam_id, m.ab_teamjoin)
+
     def test_late_events_neither_undo_nor_repeat_what_the_plugin_did_since(self):
         m, ps = start([1000] * 4, [1000], [1000, 1000])
         earlier, joiner = ps[5:]

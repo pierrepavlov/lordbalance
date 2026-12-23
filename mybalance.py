@@ -2665,8 +2665,10 @@ class mybalance(iouonegirlPlugin):
         """Is a match being played? From the moment the state turns "in_progress" until it
         ends: game_start and game_end come up to 0.25 s late. game_active, set when the
         countdown begins and cleared when the match ends, is asked too, because after the
-        end the state still reads "in_progress" until the next warmup."""
-        return self.game_active and self.game.state == "in_progress"
+        end the state still reads "in_progress" until the next warmup. While the next map
+        loads there is no game, and so no match."""
+        game = self.game
+        return self.game_active and game is not None and game.state == "in_progress"
 
     def cvar_int(self, name):
         """An integer cvar of this plugin, or its default if it is not set to a number."""
