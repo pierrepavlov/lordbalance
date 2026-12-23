@@ -92,11 +92,11 @@
 # joined the larger team last.
 #
 # Countdown. For the rest of that countdown the teams are locked: nobody can
-# switch between red and blue, and a spectator who joins gets the team that
-# needs him. If a player leaves or a spot is filled, the teams are adjusted
-# again with the smallest change that works, right up to the start. A countdown
-# that is called off and starts again leaves balanced teams alone, or makes the
-# smallest change that works if players came or went in between.
+# switch between red and blue, and a spectator who wants to play goes through
+# the waiting line below. If a player leaves or a spot is filled, the teams are
+# adjusted again with the smallest change that works, right up to the start. A
+# countdown that is called off and starts again leaves balanced teams alone, or
+# makes the smallest change that works if players came or went in between.
 #
 # Waiting line (during the match, and during the countdown once the teams are
 # built; in warmup everyone joins freely). While the teams are even nobody joins
@@ -106,7 +106,9 @@
 # asked within qlx_mybalance_join_window seconds is put in automatically; after
 # that he is asked to press join again. Players who only watch are never touched.
 #
-# During the match. Nobody is moved unless a player leaves or joins. Then the
+# During the match. The teams stay locked: nobody can switch between red and
+# blue, but a player can go to spec and join again through the waiting line.
+# The plugin itself moves nobody unless a player leaves or joins. Then the
 # last player to join the larger team during the match sits out before anyone
 # who started the match, regardless of score or how many rounds have passed.
 # Uneven teams are evened in CA and FT just before a round starts, in CTF and TDM
@@ -1663,17 +1665,19 @@ class mybalance(iouonegirlPlugin):
     def handle_team_switch_attempt(self, player, old, new):
         """A spectator wants to join mid-match. Uneven numbers: he fills the smaller team.
         Even numbers: nobody joins alone. He waits until a second player wants in
-        (then one goes to each team) or until a spot is free.
+        (then one goes to each team) or until a spot is free. Nobody can switch
+        between red and blue.
 
         The same goes for the rest of the countdown once the start balance has
-        built the teams, and nobody can switch between red and blue then."""
+        built the teams."""
         if player.steam_id in self.restricted and new in JOIN_REQUESTS:
             player.tell("^6Your rating only allows you to spectate.")
             return minqlx.RET_STOP_ALL
         if not self.ab_wait_active():
             return
-        if self.ab_locked() and old in ("red", "blue") and new in JOIN_REQUESTS:
-            player.tell("^7Teams are locked until the match starts.")
+        if old in ("red", "blue") and new in JOIN_REQUESTS:
+            when = "until the match starts" if self.ab_locked() else "during the match"
+            player.tell(f"^7Teams are locked {when}.")
             return minqlx.RET_STOP_ALL
         if old != "spectator" or new not in JOIN_REQUESTS:
             return

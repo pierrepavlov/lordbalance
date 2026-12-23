@@ -389,6 +389,12 @@ class JoinsAndSwitches(unittest.TestCase):
         self.assertEqual(joiner.team, "blue")
         self.assertFalse(stale.actions)
 
+    def test_no_switch_between_red_and_blue_during_the_match(self):
+        m, (switcher, _r, _b1, _b2) = start([1000, 1000], [1000, 1000])
+        self.assertEqual(m.handle_team_switch_attempt(switcher, "red", "blue"), minqlx.RET_STOP_ALL)
+        self.assertEqual(switcher.actions, [("tell", "^7Teams are locked during the match.")])
+        self.assertIsNone(m.handle_team_switch_attempt(switcher, "red", "spectator"))
+
 
 class Teams(unittest.TestCase):
     def test_intervening_swap_preserves_original_players_when_one_newcomer_leaves(self):
