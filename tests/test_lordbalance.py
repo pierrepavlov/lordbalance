@@ -789,6 +789,16 @@ class WaitingLineFills(unittest.TestCase):
         m.handle_round_countdown(3)
         self.assertEqual({p.team for p in ps[4:]}, {"red", "blue"})
 
+    def test_nobody_is_put_on_a_team_at_the_teamsize_limit(self):
+        m, ps = start([1000] * 4, [1000] * 3, [1000])
+        m.game.teamsize = "3"   # lowered mid-match
+        m.run_in_frame = lambda what, fn, *args: fn(*args)
+        m.ab_wait_add(ps[7])
+        m.handle_round_countdown(2)
+        drain()
+        self.assertEqual(ps[7].team, "spectator")
+        self.assertEqual(len(m.teams()["red"]), 3)
+
 
 class RoundActions(unittest.TestCase):
     def test_round_one_before_the_late_game_start_is_announced_and_done_once(self):

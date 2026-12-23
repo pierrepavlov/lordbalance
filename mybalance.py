@@ -1877,8 +1877,10 @@ class mybalance(iouonegirlPlugin):
         while True:
             teams = self.teams()
             red, blue = len(teams["red"]), len(teams["blue"])
+            if limit and min(red, blue) >= limit:   # full: put() would ignore the limit
+                return placed
             if red == blue:
-                if len(fresh) < 2 or (limit and red >= limit):
+                if len(fresh) < 2:
                     return placed
                 self.ab_pair_in(fresh.pop(0), fresh.pop(0), teams)
                 placed = True
