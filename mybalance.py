@@ -1512,14 +1512,18 @@ class mybalance(iouonegirlPlugin):
 
     def ab_swap(self, epoch, window, teams):
         """Part of the uneven-teams pass (its thread, at a CA or FT round countdown): the
-        numbers are even now, so if players came or went since the ratings were last
-        looked at, see whether one swap is needed."""
+        numbers are even now, so if players came or went since the last check, see
+        whether one swap is needed."""
         try:
             change = self.ab_dirty
             if window is not self.round_window or self.prevent or not change or not self.ab_enabled():
                 return
             red, blue = list(teams["red"]), list(teams["blue"])
-            ok = self.ab_fetch_ratings([p.steam_id for p in red + blue], self.game.type_short, timeout=2)
+            gt = self.game.type_short
+            # Ratings do not change during a match (qlstats updates them when one ends), so
+            # only a newcomer whose lookup when he joined has not come back is looked up.
+            missing = [p.steam_id for p in red + blue if (p.steam_id, gt) not in self.ab_ratings]
+            ok = self.ab_fetch_ratings(missing, gt, timeout=2)
             if not ok and self.ab_swap_failed is not change:
                 self.ab_swap_failed = change
                 return                      # no rating for a newcomer yet: look again next round, then go without

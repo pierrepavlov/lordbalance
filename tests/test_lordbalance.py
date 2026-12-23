@@ -796,6 +796,23 @@ class Swap(unittest.TestCase):
         m.announce_round_actions(2, m.teams())
         self.assertIn("swap", m.msgs[0])
 
+    def test_old_ratings_are_not_looked_up_again_during_the_match(self):
+        m, ps = self.newcomer_on_red()
+        for key, (rating, games, _) in list(m.ab_ratings.items()):
+            m.ab_ratings[key] = (rating, games, 0)     # looked up long ago
+        asked = []
+
+        def down(ids, *args, **kwargs):
+            asked.extend(ids)
+            raise plugin.requests.RequestException("down")
+
+        m.lookup = down
+        m.run_in_frame = lambda what, fn, *args: fn(*args)
+        m.handle_round_countdown(2)
+        drain()
+        self.assertEqual(asked, [])
+        self.assertEqual([p.team for p in ps], ["blue", "red", "red", "blue", "spectator"])
+
     def test_slay_announces_no_swap(self):
         m, players = self.newcomer_on_red()
         m.last_action = "slay"
