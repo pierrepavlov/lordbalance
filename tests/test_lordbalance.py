@@ -494,6 +494,18 @@ class Commands(unittest.TestCase):
         self.assertEqual(m.msgs[1], "^6Next round^7: two players swap teams.")
 
 
+class LateEventsAndRaces(unittest.TestCase):
+    def test_a_spot_left_just_before_a_disconnect_goes_to_the_waiting_line(self):
+        m, (leaver, _r, _b1, _b2, waiting) = start([1000, 1000], [1000, 1000], [1000])
+        m.ab_wait_add(waiting)
+        leaver.team = "spectator"   # he goes to spec and quits before his team_switch comes
+        m.handle_player_disconnect(leaver, "quit")
+        del m.people[leaver.steam_id]
+        m.handle_team_switch(None, "red", "spectator")     # minqlx no longer finds him
+        drain()
+        self.assertEqual(waiting.team, "red")
+
+
 class UnevenCountdown(unittest.TestCase):
     def test_team_change_that_evens_the_teams_cancels_the_check(self):
         m, (_, joiner, _, other) = start([1000, 1100], [1000], [1000], gt="tdm")

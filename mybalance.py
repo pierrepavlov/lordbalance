@@ -502,7 +502,8 @@ class mybalance(iouonegirlPlugin):
 
     minqlx reports team switches, round ends and the start and end of a match up to
     a quarter of a second late (they come from its stats feed), while put() takes
-    effect at once: self.teams() is always current, a team_switch hook may lag.
+    effect at once: self.teams() is always current, a team_switch hook may lag (and
+    gets None for a player who has left the server since).
 
     Workers and Redis calls log their own failures. Hooks on the main thread need
     no guards against a player leaving halfway: that cannot happen there.
@@ -887,19 +888,28 @@ class mybalance(iouonegirlPlugin):
         self.ab_specced.discard(sid)
         self.ab_wait_remove(sid)
         self.clear_check(sid, disconnected=True)
-        if player.team not in ("red", "blue"):
-            return
+        if player.team in ("red", "blue"):
+            self.ab_spot_left()
+
+    def ab_spot_left(self):
+        """A player has left the server, and a team with him: the teams are adjusted at once."""
         if self.match_running():
             self.ab_dirty = object()
         self.ab_drop_suggestion()
         self.ab_roster_changed()
-        # Next frame: while this hook runs he still counts as on his team.
+        # Next frame: while his disconnect hook runs he still counts as on his team.
         minqlx.next_frame(self.ab_fill_spots)()     # someone who waits takes the free spot
         if self.match_running() and self.game.type_short in UNEVEN_TIMER_GAMETYPES:
             self.uneven_job = None
             minqlx.next_frame(self.uneven_teams_pass)()
 
     def handle_team_switch(self, player, old, new):
+        if player is None:
+            # He has left the server since. If he went to spec just before, his
+            # disconnect found him there: the spot he left is dealt with now.
+            if old in ("red", "blue") and new not in ("red", "blue"):
+                self.ab_spot_left()
+            return
         if new in ("red", "blue", "free") and player.steam_id in self.restricted:
             player.put("spectator")
             player.tell("^6Your rating only allows you to spectate.")
