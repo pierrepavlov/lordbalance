@@ -1124,7 +1124,9 @@ class mybalance(iouonegirlPlugin):
             for sid, target in teams.items():
                 if before[sid] != target:
                     live[sid].put(target)
-            if sit_out is not None:     # an adjustment later in the countdown names nobody: he still sits out
+            # An adjustment later in the countdown that names nobody leaves him noted, also when
+            # he has got a spot since: handle_game_start checks that.
+            if sit_out is not None:
                 self.ab_sit_out = sit_out
             self.ab_balanced = dict(teams)      # from here on the teams are locked for the countdown
             # No swap check for these teams: the team_switch of the one who sits out can come after the start.
@@ -1798,7 +1800,7 @@ class mybalance(iouonegirlPlugin):
         # queue even if a new join attempt gets here first.
         if self.ab_waiting:
             if known:
-                self.ab_wait_add(player)    # he asks again: his place lasts from now
+                self.ab_wait_add(player)    # he asks again: a place that runs out lasts from now
             self.ab_fill_spots()
             if player.steam_id in self.playing():
                 return minqlx.RET_STOP_ALL
