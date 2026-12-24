@@ -732,6 +732,13 @@ class mybalance(iouonegirlPlugin):
         if (round_number == 1 and self.ab_balanced is not None
                 and line_up(self.playing().values()) != self.ab_balanced):
             self.ab_note_change()
+        # A later round with other players than the swap check last saw, and no change noted:
+        # someone came or went just now and his team_switch is still on its way (or was taken
+        # for one in ab_expected). Noted here, or the forecast would leave out a swap that the
+        # pass makes once the event has come.
+        elif (round_number > 1 and not self.ab_dirty and self.ab_checked is not None
+              and self.playing().keys() != self.ab_checked.keys()):
+            self.ab_note_change()
         self.ab_round = round_number
         window = self.round_window = object()
         self.ab_fill_spots()

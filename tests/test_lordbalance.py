@@ -1370,6 +1370,34 @@ class Swap(unittest.TestCase):
         m.handle_team_switch(None, "red", "spectator")
         self.assertIsNone(m.ab_dirty)
 
+    def test_a_leave_whose_event_is_still_on_its_way_is_in_the_forecast(self):
+        m, ps = start([1500, 1250, 800], [1400, 1150, 950])
+        m.ab_checked = plugin.line_up(m.playing().values())     # the last swap check saw these teams
+        ps[5].team = "spectator"    # he goes to spec just before the countdown: his team_switch comes late
+        m.handle_round_countdown(2)
+        forecast = [f"^6Next round^7: spec {ps[2].name}^7, swap {ps[0].name}^7/{ps[3].name}^7."]
+        self.assertEqual(m.msgs, forecast)
+        m.handle_team_switch(ps[5], "blue", "spectator")
+        round_pass()
+        self.assertEqual(m.msgs, forecast)      # the pass did what was announced and nothing else
+        self.assertEqual([p.team for p in ps[:5]], ["blue", "red", "spectator", "red", "blue"])
+
+    def test_a_leave_taken_for_an_expected_switch_gets_its_swap_check_a_round_later(self):
+        m, ps = start([1500, 1250, 800], [1400, 1150, 950], [950])
+        leaver, waiting = ps[5:]
+        m.ab_waiting = [(waiting.steam_id, time.time())]
+        m.handle_player_disconnect(leaver, "quit")
+        del m.people[leaver.steam_id]
+        drain()                     # the waiting player takes the free spot
+        round_countdown(m, 2)       # the swap check sees the teams with him
+        waiting.team = "spectator"  # back to spec before the team_switch of his join has come
+        m.handle_team_switch(waiting, "spectator", "blue")
+        m.handle_team_switch(waiting, "blue", "spectator")
+        m.handle_round_start(2)
+        drain()                     # 3 vs 2: red's 800 sits out
+        m.handle_round_countdown(3)
+        self.assertEqual(m.msgs[-1], f"^6Next round^7: swap {ps[0].name}^7/{ps[3].name}^7.")
+
     def test_old_ratings_still_announce_the_swap(self):
         m, _ps = self.newcomer_on_red()
         for key, (rating, games, _) in list(m.ab_ratings.items()):
