@@ -813,6 +813,28 @@ class JoinsAndSwitches(unittest.TestCase):
         self.assertFalse(long_ago.actions)
         self.assertFalse(m.ab_waiting)
 
+    def test_a_player_the_start_balance_put_in_spec_keeps_his_place_for_the_whole_match(self):
+        m, ps, benched = MatchHistory.odd_countdown()
+        MatchHistory.game_start(m)
+        self.assertEqual(benched.actions[-1], ("tell", "^7Odd number: you wait in spec, first in line, and join "
+                                                       "when one more player does."))
+        leaver, team = ps[0], ps[0].team
+        with patch.object(plugin.time, "time", return_value=time.time() + 3600):    # long past the join window
+            leaver.team = "spectator"
+            m.handle_team_switch(leaver, team, "spectator")
+        self.assertEqual(benched.team, team)
+
+    def test_pressing_join_does_not_make_the_place_of_a_player_the_pass_put_in_spec_run_out(self):
+        m, ps = start([1000] * 3, [1000] * 2)
+        benched = ps[2]
+        m.ab_newcomers[benched.steam_id] = time.monotonic()
+        round_countdown(m, 2)       # the newcomer on the larger team sits out
+        m.handle_team_switch_attempt(benched, "spectator", "any")
+        self.assertEqual([a for a in benched.actions if a[0] == "tell"], [
+            ("tell", "^7Uneven teams: you wait in spec, first in line, and join when one more player does."),
+            ("tell", "^7Teams are even: you are first in line and join when one more player does.")])
+        self.assertEqual(m.ab_waiting, [(benched.steam_id, None)])
+
     def test_asking_again_keeps_the_place_in_line(self):
         m, (_r, _b, first, second) = start([1000], [1000], [1000, 1000])
         m.game.teamsize = "1"   # full teams: both wait

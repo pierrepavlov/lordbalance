@@ -93,11 +93,11 @@
 # alone: a spectator who presses join waits for a second one in line (the chat
 # hears that he waits, and !teams shows the line), then one goes to each team.
 # If a spot opens first, the one who has waited longest takes it. A player the
-# plugin had to put in spec is first in line. A place in line lasts
-# qlx_mybalance_join_window seconds (he is told so): after that he has to press
-# join again, so nobody who has left his keyboard is put into a match. Players
-# who only watch are never touched: going to spec on his own takes a player out
-# of the line.
+# plugin had to put in spec is first in line and stays there until the match
+# ends. The place of a player who pressed join lasts qlx_mybalance_join_window
+# seconds (he is told so): after that he has to press join again, as he may have
+# left his keyboard. Players who only watch are never touched: going to spec on
+# his own takes a player out of the line.
 #
 # During the match. The teams stay locked: nobody can switch between red and
 # blue, but a player can go to spec and join again through the waiting line.
@@ -166,10 +166,10 @@
 #          CA and FT only. One swap per change, and never a player who was already
 #          moved across during the match. "0" = never swap)
 # - set qlx_mybalance_join_window "300"
-#       ^ (seconds. A player who has to wait for a spot, because he asked to join or
-#          was put in spec by the plugin, keeps his place in line this long. After
-#          that he has to press join again, so nobody who has left his keyboard is
-#          put into a match)
+#       ^ (seconds. A player who asked to join and has to wait for a spot keeps his
+#          place in line this long. After that he has to press join again, so nobody
+#          who has left his keyboard is put into a match. A player the plugin put in
+#          spec did not ask: he keeps his place until the match ends)
 # - set qlx_mybalance_log "1"
 #       ^ (store one entry per match that ends or is aborted in Redis, in the list
 #          "minqlx:mybalance:matches": newest last, the latest 2000 are kept.
@@ -607,7 +607,8 @@ class mybalance(iouonegirlPlugin):
         self.ab_log: MatchLog = self.ab_new_log()
 
         # Auto-balance: the waiting line
-        # [(steam_id, since)]: want to play, wait for a second player or a free spot
+        # [(steam_id, since)]: want to play, wait for a second player or a free spot. since:
+        # when he asked, or None for one the plugin put in spec (see ab_wait_add)
         self.ab_waiting = match.get("waiting", [])
 
         self.exceptions = set()     # steam ids the rating limits never apply to
@@ -1820,36 +1821,41 @@ class mybalance(iouonegirlPlugin):
         return self.ab_locked() or (self.match_running() and self.ab_enabled())
 
     def ab_join_window(self):
-        """Seconds a place in the waiting line lasts."""
+        """Seconds the place in the waiting line of a player who asked to join lasts."""
         return max(10, self.cvar_int("qlx_mybalance_join_window"))
 
     def ab_wait_list(self):
         """The players who are waiting for a spot, first in line first. Whoever asked
         longer ago than the join window is dropped from the line (he may have left the
-        keyboard): he has to press join again."""
+        keyboard): he has to press join again. One the plugin put in spec did not ask
+        (since is None) and stays."""
         oldest = time.time() - self.ab_join_window()
         line = [(self.player(sid), since) for sid, since in self.ab_waiting
-                if since >= oldest and sid not in self.restricted]
+                if (since is None or since >= oldest) and sid not in self.restricted]
         line = [(p, since) for p, since in line if p is not None and p.team == "spectator"]
         self.ab_waiting = [(p.steam_id, since) for p, since in line]
         return [p for p, _ in line]
 
     def ab_tell_wait(self, player, text):
-        """Tell a player that he waits in line (text), and how long his place there lasts."""
-        player.tell(f"^7{text} Your place lasts {self.ab_join_window()} seconds: join again to keep it.")
+        """Tell a player that he waits in line (text) and, if his place there runs out,
+        how long it lasts."""
+        if dict(self.ab_waiting).get(player.steam_id) is not None:
+            text += f" Your place lasts {self.ab_join_window()} seconds: join again to keep it."
+        player.tell(f"^7{text}")
 
     def ab_wait_add(self, player, front=False):
-        """He wants to play (or was just playing): now counts as the moment he asked."""
-        entry = (player.steam_id, time.time())
-        known = [i for i, (s, _) in enumerate(self.ab_waiting) if s == player.steam_id]
-        if known and not front:
-            self.ab_waiting[known[0]] = entry       # asked again: keeps his place in line
-            return
-        self.ab_wait_remove(player.steam_id)
+        """He wants to play: now counts as the moment he asked.
+        front: the plugin has put him in spec. He goes first in line, without a time:
+        he did not ask, and his place does not run out before the match ends."""
+        sid = player.steam_id
+        place = next((i for i, (s, _) in enumerate(self.ab_waiting) if s == sid), None)
         if front:
-            self.ab_waiting.insert(0, entry)
-        else:
-            self.ab_waiting.append(entry)
+            self.ab_wait_remove(sid)
+            self.ab_waiting.insert(0, (sid, None))
+        elif place is None:
+            self.ab_waiting.append((sid, time.time()))
+        elif self.ab_waiting[place][1] is not None:     # asked again: keeps his place in line
+            self.ab_waiting[place] = (sid, time.time())
 
     def ab_wait_remove(self, sid):
         self.ab_waiting = [(s, t) for s, t in self.ab_waiting if s != sid]
