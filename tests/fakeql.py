@@ -213,7 +213,7 @@ def start(red=(), blue=(), spec=(), gt="ca", phase="in_progress"):
     jobs.clear()
     m.game.type_short = gt
     m.game.state = phase
-    m.game_active = phase == "in_progress"
+    m.game_active = m.ab_started = phase == "in_progress"
     people = []
     ratings = {}
     for team, group in [("red", red), ("blue", blue), ("spectator", spec)]:

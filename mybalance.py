@@ -587,6 +587,8 @@ class mybalance(iouonegirlPlugin):
         self.ab_newcomers = self.ab_kept("newcomers")
         if not self.game_active:
             self.ab_newcomers.clear()
+        # Has game_start come since the last countdown began? (see ab_track_switch)
+        self.ab_started = state == "in_progress"
         # Someone came or went mid-match and the swap check has not looked at it yet: a new
         # object for each such change (see ab_note_change and ab_swap_waited). Else None.
         self.ab_dirty = match.get("dirty")
@@ -696,6 +698,7 @@ class mybalance(iouonegirlPlugin):
 
     def handle_game_countdown(self):
         self.game_active = True
+        self.ab_started = False
         self.ab_pending = None      # a start balance still waiting from before is not this countdown's
         if self.ab_enabled():
             self.ab_start_balance()
@@ -720,6 +723,7 @@ class mybalance(iouonegirlPlugin):
         self.ab_pending = None
         self.ab_job = None
         self.game_active = True
+        self.ab_started = True
         for event in self.ab_log["events"]:     # logged since the real start, before this late hook
             event["t"] = 0
         self.ab_log["t0"] = time.time()
@@ -939,9 +943,10 @@ class mybalance(iouonegirlPlugin):
             return
         sid = player.steam_id
         if old == "spectator" and team in ("red", "blue"):
-            # One placed from the waiting line is noted already. One the countdown's start
-            # balance has placed (his join came before it) starts the match: no newcomer.
-            if not (self.ab_locked() and sid in self.ab_balanced):
+            # One placed from the waiting line is noted already. Any other join whose
+            # team_switch comes before game_start was made before the match began (the two
+            # events come in order, both up to 0.25 s late): he starts it, no newcomer.
+            if self.ab_started:
                 self.ab_newcomers.setdefault(sid, time.monotonic())
             if self.ab_enabled():
                 self.ab_cache_ratings([sid])

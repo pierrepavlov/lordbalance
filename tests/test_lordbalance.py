@@ -692,6 +692,21 @@ class LateEventsAndRaces(unittest.TestCase):
         self.assertEqual(last.team, "spectator")    # odd number: who joined last waits
         self.assertNotIn(early.steam_id, m.ab_newcomers)
 
+    def test_a_join_just_before_the_start_is_no_newcomer_when_its_event_comes_after_it(self):
+        for autobalance in ("1", "0"):      # with teams built by the start balance, and without
+            m, ps = start([1000, 1000], [1000], [1000, 1000], phase="countdown")
+            m.cv["qlx_mybalance_autobalance"] = autobalance
+            late, later = ps[3:]
+            m.handle_game_countdown()
+            late.team = "blue"      # in the last moment of the countdown
+            drain()
+            m.game.state = "in_progress"    # the match begins before his team_switch comes
+            m.handle_team_switch(late, "spectator", "blue")
+            m.handle_game_start({})
+            later.team = "red"
+            m.handle_team_switch(later, "spectator", "red")
+            self.assertEqual(list(m.ab_newcomers), [later.steam_id])
+
     def test_ctf_announces_uneven_teams_once_and_not_for_a_spot_that_is_filled(self):
         m, (r1, _r2, b1, b2, waiting) = start([1000, 1000], [1000, 1000], [1000], gt="ctf")
         m.ab_wait_add(waiting)
