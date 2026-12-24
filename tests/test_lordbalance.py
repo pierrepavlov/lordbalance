@@ -411,6 +411,19 @@ class MatchHistory(unittest.TestCase):
         m.game.state = "in_progress"
         m.handle_game_start({})
 
+    def test_the_one_who_sat_out_is_not_chosen_again_on_ratings_either(self):
+        m, ps = start([1200, 1100], [1000], phase="warmup")     # loaded with the players in: no join order
+        self.countdown(m)
+        (out,) = [p for p in ps if p.team == "spectator"]
+        self.game_start(m)
+        m.stop_match()
+        m.game.state = "warmup"
+        out.team = "red"        # he rejoins: the only one who was seen joining
+        m.ab_teamjoin[out.steam_id] = time.time()
+        self.countdown(m)
+        self.assertNotEqual(out.team, "spectator")
+        self.assertEqual(m.ab_log["start"]["odd_rule"], "ratings (join order unknown)")
+
     def test_a_later_adjustment_in_the_countdown_does_not_forget_who_sits_out(self):
         m, ps, out = self.odd_countdown()
         m.cmd_autobalance(ps[0], ["!autobalance", "now"], m)    # builds the teams of the other four again

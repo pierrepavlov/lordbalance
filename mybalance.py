@@ -1052,7 +1052,7 @@ class mybalance(iouonegirlPlugin):
         if repeat and before == self.ab_balanced:
             self.echo("teams are already balanced for this match")
             return
-        odd, pick_odd = self.ab_odd_one_out(current)
+        odd_from, odd_rule = self.ab_odd_one_out(current)
 
         @minqlx.next_frame
         def failed():
@@ -1063,7 +1063,7 @@ class mybalance(iouonegirlPlugin):
         @minqlx.thread
         def plan():
             try:
-                teams, info, sit_out = self.ab_plan(before, odd, gt, repeat, why, pick_odd, refresh)
+                teams, info, sit_out = self.ab_plan(before, odd_from, odd_rule, gt, repeat, why, refresh)
             except Exception:
                 self.logger.exception("Auto-balance failed")
                 failed()
@@ -1119,26 +1119,27 @@ class mybalance(iouonegirlPlugin):
         plan()
 
     def ab_odd_one_out(self, current):
-        """With an odd number of players one sits out. Returns (his steam id, False):
-        the one who went from spec into a team last, but not the one who sat out the previous
-        match start. Or (None, True) if nobody was seen joining: ab_plan then chooses on
-        ratings, never on a place in a list."""
+        """With an odd number of players one sits out, but not the one who sat out the
+        previous match start. Of the others it is the one who went from spec into a team
+        last: returns ([his steam id], the rule for the match log). If none of them was
+        seen joining it returns the steam ids of them all, and ab_plan chooses among them
+        on ratings, never on a place in a list. With an even number: ([], None)."""
         if len(current) % 2 == 0:
-            return None, False
+            return [], None
         others = [p for p in current.values() if p.steam_id != self.ab_sat_out]
         last = max(others, key=lambda p: (self.ab_join_time(p), p.steam_id))
         if self.ab_join_time(last) > 0:
-            return last.steam_id, False
-        return None, True
+            return [last.steam_id], "joined last"
+        return [p.steam_id for p in others], "ratings (join order unknown)"
 
     def ab_plan(
-        self, before: Lineup, odd: int | None, gt: str, repeat: bool, why: str | None, pick_odd: bool,
+        self, before: Lineup, odd_from: list[int], odd_rule: str | None, gt: str, repeat: bool, why: str | None,
         refresh: bool,
     ) -> tuple[Lineup, BalanceInfo, int | None]:
         """Worker thread: fetch the ratings and work out the teams for the start balance.
 
-        before: {steam_id: team} as it is now. odd: the player who sits out, if that is
-        known; pick_odd: there is one, but he is still to be chosen (on ratings).
+        before: {steam_id: team} as it is now. odd_from, odd_rule: who sits out, or whom
+        he is chosen from, and by which rule (see ab_odd_one_out).
         Returns ({steam_id: team} for those who play, info for the match log, the
         player who sits out). Without an answer from qlstats it works with what is known.
         info["mode"]: "kept" (the teams were not rebuilt), "keep" for a repeat (the
@@ -1151,11 +1152,11 @@ class mybalance(iouonegirlPlugin):
             "guessed": sum((s, gt) not in self.ab_ratings for s in before),
         }
 
-        if pick_odd:
-            odd = self.ab_choose_odd(list(before), gt)
-        if odd is not None:
+        odd = None
+        if odd_from:
+            odd = odd_from[0] if len(odd_from) == 1 else self.ab_choose_odd(list(before), odd_from, gt)
             info["odd_sid"] = str(odd)
-            info["odd_rule"] = "ratings (join order unknown)" if pick_odd else "joined last"
+            info["odd_rule"] = odd_rule
         current = {s: team for s, team in before.items() if s != odd}
         sids = sorted(current, key=lambda s: (-self.ab_rating(s, gt), s))
         if repeat:
@@ -1213,10 +1214,10 @@ class mybalance(iouonegirlPlugin):
             return "mix", f"last match was one-sided, {score}"
         return "random", f"last match {score}"
 
-    def ab_choose_odd(self, steam_ids: list[int], gt: str) -> int:
-        """Odd number, and nobody was seen joining a team (the plugin was loaded with the
-        players already in). Nobody is picked for his place in a list: the one whose
-        sitting out leaves the most even teams does, then the lower rating."""
+    def ab_choose_odd(self, steam_ids: list[int], candidates: list[int], gt: str) -> int:
+        """Odd number, and none of the candidates was seen joining a team (the plugin was
+        loaded with the players already in). Nobody is picked for his place in a list:
+        the one whose sitting out leaves the most even teams does, then the lower rating."""
         evenness = {}   # rating -> (level, avg_gap) of the best teams without a player of that rating
 
         def key(sid):
@@ -1227,7 +1228,7 @@ class mybalance(iouonegirlPlugin):
                 evenness[rating] = (round(min(o.level for o in options), 2), round(min(o.avg_gap for o in options), 2))
             return (*evenness[rating], rating, sid)
 
-        return min(steam_ids, key=key)
+        return min(candidates, key=key)
 
     @minqlx.next_frame
     def ab_report(self, before: Lineup, planned: Lineup, odd: int | None, gt: str, info: BalanceInfo) -> None:
