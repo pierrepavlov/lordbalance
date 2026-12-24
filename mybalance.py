@@ -881,9 +881,10 @@ class mybalance(iouonegirlPlugin):
         if player.team in ("red", "blue"):
             self.ab_spot_left()
 
-    def ab_spot_left(self):
-        """A player has left the server, and a team with him: the teams are adjusted at once."""
-        if self.match_running():
+    def ab_spot_left(self, checked=False):
+        """A player has left the server, and a team with him: the teams are adjusted at once.
+        checked: the swap check has seen the teams without him, so to that he is no news."""
+        if self.match_running() and not checked:
             self.ab_note_change()
         self.ab_drop_suggestion()
         self.ab_roster_changed()
@@ -898,7 +899,7 @@ class mybalance(iouonegirlPlugin):
             # He has left the server since. If he went to spec just before, his
             # disconnect found him there: the spot he left is dealt with now.
             if old in ("red", "blue") and new not in ("red", "blue"):
-                self.ab_spot_left()
+                self.ab_spot_left(checked=line_up(self.playing().values()) == self.ab_checked)
             return
         # The event can come after the plugin has moved him again, so it goes by the team
         # he is in now (minqlx looks him up as it passes the event on). Back on the team

@@ -1357,6 +1357,16 @@ class Swap(unittest.TestCase):
         round_countdown(m, 3)
         self.assertEqual([p.team for p in ps], swapped)
 
+    def test_late_event_of_a_leave_the_check_has_seen_is_no_news_after_he_quit_either(self):
+        m, ps = start([1600, 1500, 1400, 1300], [1000, 900, 800])
+        m.ab_note_change()
+        ps[3].team = "spectator"    # he goes to spec just before the pass
+        round_countdown(m, 2)
+        m.handle_player_disconnect(ps[3], "quit")   # and quits before his team_switch comes
+        del m.people[ps[3].steam_id]
+        m.handle_team_switch(None, "red", "spectator")
+        self.assertIsNone(m.ab_dirty)
+
     def test_old_ratings_still_announce_the_swap(self):
         m, _ps = self.newcomer_on_red()
         for key, (rating, games, _) in list(m.ab_ratings.items()):
