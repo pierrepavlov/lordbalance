@@ -590,8 +590,9 @@ class mybalance(iouonegirlPlugin):
         # Someone came or went mid-match and the swap check has not looked at it yet: a new
         # object for each such change (see ab_note_change and ab_swap_waited). Else None.
         self.ab_dirty = match.get("dirty")
-        # {steam_id: team} as the swap check last saw the teams. The team_switch of a player who
-        # left just before it comes after it: finding the teams like that, it is no news.
+        # {steam_id: team} as the swap check last saw the teams, or as the start balance built
+        # them. The team_switch of a player who left just before that comes after it: finding
+        # the teams like that, it is no news.
         self.ab_checked = None
         # Put in spec by the uneven-teams pass or placed from the waiting line, team_switch
         # not seen yet: that change is already flagged in ab_dirty (or answers one there),
@@ -1113,6 +1114,8 @@ class mybalance(iouonegirlPlugin):
             if sit_out is not None:     # an adjustment later in the countdown names nobody: he still sits out
                 self.ab_sit_out = sit_out
             self.ab_balanced = dict(teams)      # from here on the teams are locked for the countdown
+            # No swap check for these teams: the team_switch of the one who sits out can come after the start.
+            self.ab_checked = dict(teams)
             self.ab_report(before, teams, sit_out, gt, info)
 
         self.ab_pending = job

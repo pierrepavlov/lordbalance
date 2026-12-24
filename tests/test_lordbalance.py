@@ -1338,6 +1338,12 @@ class Swap(unittest.TestCase):
         self.assertEqual([p.team for p in ps], ["blue", "red", "red", "blue", "spectator"])
         self.assertIsNone(m.ab_dirty)
 
+    def test_late_event_of_the_one_who_sits_out_at_the_start_is_no_roster_change(self):
+        m, _ps, out = MatchHistory.odd_countdown()
+        m.game.state = "in_progress"    # the match begins before his team_switch comes
+        m.handle_team_switch(out, "blue", "spectator")
+        self.assertIsNone(m.ab_dirty)
+
     def test_late_event_of_a_leave_the_check_has_seen_is_no_new_roster_change(self):
         m, ps = start([1600, 1500, 1400, 1300], [1000, 900, 800])
         m.ab_note_change()
