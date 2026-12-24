@@ -530,8 +530,8 @@ class mybalance(iouonegirlPlugin):
         kept = self.ab_kept("reload")
         match = kept if self.game_active else {}
         self.last_action = kept.get("last_action", DEFAULT_LAST_ACTION)
-        self.ab_sat_out = kept.get("sat_out")   # who sat out the previous match start
-        self.ab_sit_out = None                  # who sits out the match about to start
+        self.ab_sat_out = kept.get("sat_out")   # who sat out a match start last, and has not started one since
+        self.ab_sit_out = match.get("sit_out")  # who sits out the match about to start
         # !prevent (gametypes with rounds): the odd player is left alone through both passes of the next round.
         self.prevent = match.get("prevent", False)
         self.prevent_round = match.get("prevent_round")
@@ -700,7 +700,14 @@ class mybalance(iouonegirlPlugin):
             self.cancel_shuffle_vote()  # one called in warmup may not pass now and scramble these teams
 
     def handle_game_start(self, data):
-        self.ab_sat_out = self.ab_sit_out
+        # Whoever the start balance put in spec, and is still there, sat out this start. If
+        # nobody did, the last one who sat out is remembered until he starts a match.
+        playing = self.playing()
+        if self.ab_sit_out is not None and self.ab_sit_out not in playing:
+            self.ab_sat_out = self.ab_sit_out
+        elif self.ab_sat_out in playing:
+            self.ab_sat_out = None
+        self.ab_sit_out = None
         if self.ab_pending is not None and self.ab_pending is self.ab_job:
             if self.ab_pending_repeat:
                 # Someone came or went in the last moment of the countdown: round 1 takes care of it.
@@ -825,6 +832,7 @@ class mybalance(iouonegirlPlugin):
         self.ab_pending = None
         self.ab_recheck = None
         self.ab_balanced = None
+        self.ab_sit_out = None
         self.ab_dirty = None
         self.ab_checked = None
         self.ab_expected.clear()
@@ -844,9 +852,10 @@ class mybalance(iouonegirlPlugin):
             # For the next instance after a "!reload mybalance" (see __init__); the teams
             # of a countdown are not kept locked.
             self.ab_kept("reload").update(
-                last_action=self.last_action, sat_out=self.ab_sat_out, prevent=self.prevent, prevent_round=self.prevent_round,
-                slayed_round=self.slayed_round, dirty=self.ab_dirty, moved=self.ab_moved,
-                moved_midmatch=self.ab_moved_midmatch, waiting=self.ab_waiting)
+                last_action=self.last_action, sat_out=self.ab_sat_out, sit_out=self.ab_sit_out,
+                prevent=self.prevent, prevent_round=self.prevent_round, slayed_round=self.slayed_round,
+                dirty=self.ab_dirty, moved=self.ab_moved, moved_midmatch=self.ab_moved_midmatch,
+                waiting=self.ab_waiting)
             self.stop_match()
             # The checks stay for the next instance. This one's timers and lookups find them
             # no longer, so they do nothing, and its mutes are lifted.
@@ -1100,7 +1109,8 @@ class mybalance(iouonegirlPlugin):
             for sid, target in teams.items():
                 if before[sid] != target:
                     live[sid].put(target)
-            self.ab_sit_out = sit_out
+            if sit_out is not None:     # an adjustment later in the countdown names nobody: he still sits out
+                self.ab_sit_out = sit_out
             self.ab_balanced = dict(teams)      # from here on the teams are locked for the countdown
             self.ab_report(before, teams, sit_out, gt, info)
 

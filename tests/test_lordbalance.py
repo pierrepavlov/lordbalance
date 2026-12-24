@@ -390,6 +390,72 @@ class MatchHistory(unittest.TestCase):
         m.handle_unload("mybalance")
         self.assertEqual(minqlx._mybalance_kept["reload"]["sat_out"], ps[8].steam_id)
 
+    @staticmethod
+    def odd_countdown():
+        """Five players in the order they joined, and the countdown's start balance:
+        the last one sits out."""
+        m, ps = start([1000] * 2, [1000] * 3, phase="warmup")
+        for i, p in enumerate(ps):
+            m.ab_teamjoin[p.steam_id] = 100 + i
+        MatchHistory.countdown(m)
+        return m, ps, ps[4]
+
+    @staticmethod
+    def countdown(m):
+        m.game.state = "countdown"
+        m.handle_game_countdown()
+        drain()
+
+    @staticmethod
+    def game_start(m):
+        m.game.state = "in_progress"
+        m.handle_game_start({})
+
+    def test_a_later_adjustment_in_the_countdown_does_not_forget_who_sits_out(self):
+        m, ps, out = self.odd_countdown()
+        m.cmd_autobalance(ps[0], ["!autobalance", "now"], m)    # builds the teams of the other four again
+        drain()
+        self.game_start(m)
+        self.assertEqual((out.team, m.ab_sat_out), ("spectator", out.steam_id))
+
+    def test_a_reload_during_the_countdown_does_not_forget_who_sits_out(self):
+        m, _ps, out = self.odd_countdown()
+        m = RatingUpkeep.reload(m)
+        drain()
+        self.game_start(m)
+        self.assertEqual(m.ab_sat_out, out.steam_id)
+
+    def test_the_one_who_sat_out_is_remembered_until_he_starts_a_match(self):
+        m, _ps, out = self.odd_countdown()
+        self.game_start(m)
+        for joins, remembered in ((False, out.steam_id), (True, None)):
+            m.stop_match()
+            m.game.state = "warmup"
+            if joins:
+                out.team = "red"
+                m.cv["qlx_mybalance_autobalance"] = "0"     # three against two: nobody sits out
+            self.countdown(m)
+            self.game_start(m)
+            self.assertEqual(m.ab_sat_out, remembered)
+
+    def test_a_sitter_who_got_a_spot_before_the_start_did_not_sit_out(self):
+        m, ps, out = self.odd_countdown()
+        m.handle_player_disconnect(ps[0], "quit")
+        del m.people[ps[0].steam_id]
+        drain()         # he takes the free spot
+        trigger(0.3)    # and the teams are adjusted
+        drain()
+        self.game_start(m)
+        self.assertEqual((out.team, m.ab_sat_out), (ps[0].team, None))
+
+    def test_nobody_sat_out_a_match_that_never_started(self):
+        m, _ps, out = self.odd_countdown()
+        m.handle_map("campgrounds", "ca")   # the map changes during the countdown
+        m.game.state = "warmup"
+        self.countdown(m)       # he keeps watching, the other four start
+        self.game_start(m)
+        self.assertEqual((out.team, m.ab_sat_out), ("spectator", None))
+
     def test_match_end_forgets_the_last_round_announcement(self):
         m, (p, _) = start([1000], [1000])
         m.ab_warned = (5, {p.steam_id: "to spec"})
