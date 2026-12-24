@@ -17,8 +17,8 @@
 # - blocking players outside the limit from connecting
 # - - block players, but normal kick those who are close_enough
 # - Uneven teams action: spec, slay, ignore
-# - CTF and TDM: a player who makes the teams uneven by joining is held in place
-#   until the uneven-teams check (with !last spec)
+# - CTF and TDM with auto-balance off: a player who makes the teams uneven by
+#   joining is held in place until the uneven-teams check (with !last spec)
 #
 #
 # Uses:
@@ -63,9 +63,9 @@
 #
 # Match start. Once, during the countdown, the teams are rebuilt on rating:
 #   * equal numbers on both teams; with an odd number the player who joined
-#     last waits in spec, except the one who sat out the previous match start:
-#     then the next most recent joiner does (he rejoins in warmup and would
-#     otherwise sit out every time)
+#     last waits in spec, unless he is the one who sat out last and has not
+#     started a match since: then the next most recent joiner does (he rejoins
+#     in warmup and would otherwise sit out every time)
 #   * the two highest rated players never share a team, the top four split 2-2
 #   * aim for an average rating gap of 5 or less, using a bounded search above 20 players
 #   * of the splits that pass, the one with the most even levels wins: best vs
@@ -564,9 +564,9 @@ class mybalance(iouonegirlPlugin):
         self.ab_ratings = {}        # (steam_id, gametype) -> (rating, games, time fetched)
         self.ab_prev_match: PreviousMatch | None = None
         self.ab_pending = None      # the start-balance job that has not reached a result yet
+        self.ab_pending_repeat = False  # ... and whether that job only adjusts teams that were already built
         self.ab_lookup_after = 0    # time.monotonic() from which qlstats may be asked for a batch again
         self.ab_swap_waited = None  # the change (ab_dirty) whose swap check already waited a round for ratings
-        self.ab_pending_repeat = False  # ... and whether that job only adjusts teams that were already built
         # {steam_id: team} as the last start balance left the teams, until the match ends.
         # While the countdown runs, this being set also means: the teams are locked.
         self.ab_balanced = None
@@ -1124,18 +1124,19 @@ class mybalance(iouonegirlPlugin):
         plan()
 
     def ab_odd_one_out(self, current):
-        """With an odd number of players one sits out, but not the one who sat out the
-        previous match start. Of the others it is the one who went from spec into a team
-        last: returns ([his steam id], the rule for the match log). If none of them was
-        seen joining it returns the steam ids of them all, and ab_plan chooses among them
-        on ratings, never on a place in a list. With an even number: ([], None)."""
+        """With an odd number of players one sits out, but not the one who sat out last
+        (ab_sat_out). Of the others it is the one who went from spec into a team last:
+        returns ([his steam id], the rule for the match log). If none of them was seen
+        joining it returns the steam ids of them all, and ab_plan chooses among them on
+        ratings, never on a place in a list. With an even number: ([], None)."""
         if len(current) % 2 == 0:
             return [], None
         others = [p for p in current.values() if p.steam_id != self.ab_sat_out]
+        passed_over = ", not counting the one who sat out last" if len(others) < len(current) else ""
         last = max(others, key=lambda p: (self.ab_join_time(p), p.steam_id))
         if self.ab_join_time(last) > 0:
-            return [last.steam_id], "joined last"
-        return [p.steam_id for p in others], "ratings (join order unknown)"
+            return [last.steam_id], "joined last" + passed_over
+        return [p.steam_id for p in others], "ratings (join order unknown)" + passed_over
 
     def ab_plan(
         self, before: Lineup, odd_from: list[int], odd_rule: str | None, gt: str, repeat: bool, why: str | None,

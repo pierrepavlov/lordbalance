@@ -368,13 +368,14 @@ class MatchHistory(unittest.TestCase):
         m, ps = start([1000] * 4, [1000] * 5, phase="warmup")
         for i, p in enumerate(ps):
             m.ab_teamjoin[p.steam_id] = 100 + i
-        sat_out = []
+        sat_out, rules = [], []
         for match in range(4):
             m.game.state = "countdown"
             m.handle_game_countdown()
             drain()
             out = next(p for p in ps if p.team == "spectator")
             sat_out.append(out)
+            rules.append(m.ab_log["start"]["odd_rule"])
             m.game.state = "in_progress"
             m.handle_game_start({})
             m.stop_match()
@@ -383,6 +384,7 @@ class MatchHistory(unittest.TestCase):
             m.ab_teamjoin[out.steam_id] = 200 + match
         self.assertEqual([p.steam_id for p in sat_out],
                          [ps[8].steam_id, ps[7].steam_id, ps[8].steam_id, ps[7].steam_id])
+        self.assertEqual(rules[:2], ["joined last", "joined last, not counting the one who sat out last"])
 
     def test_the_one_who_sat_out_is_kept_across_a_reload(self):
         m, ps = start([1000] * 4, [1000] * 5, phase="warmup")
@@ -422,7 +424,8 @@ class MatchHistory(unittest.TestCase):
         m.ab_teamjoin[out.steam_id] = time.time()
         self.countdown(m)
         self.assertNotEqual(out.team, "spectator")
-        self.assertEqual(m.ab_log["start"]["odd_rule"], "ratings (join order unknown)")
+        self.assertEqual(m.ab_log["start"]["odd_rule"],
+                         "ratings (join order unknown), not counting the one who sat out last")
 
     def test_a_later_adjustment_in_the_countdown_does_not_forget_who_sits_out(self):
         m, ps, out = self.odd_countdown()
